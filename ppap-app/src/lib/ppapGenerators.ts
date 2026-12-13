@@ -51,44 +51,207 @@ function matchFmeaLibrary(step: ProcessFlowStep, library: FmeaLibraryItem[]): Fm
   return library[0] || null;
 }
 
+function normalizeMachineForStep(step: ProcessFlowStep): string {
+  const opLow = (step.operation || '').toLowerCase();
+  const m = (step.machine || '').trim();
+  if (opLow.includes('incoming') || opLow.includes('inward')) return m || 'Receiving stock / Inward area';
+  if (opLow.includes('hmc') || opLow.includes('cross bore') || opLow.includes('total length')) {
+    if (!m || m.toLowerCase().includes('vmc') || m.toLowerCase().includes('drill')) {
+      return '(HMC) Horizontal Milling Machine with Locator';
+    }
+  }
+  if (opLow.includes('rough turning') || opLow.includes('id turning')) return m || 'CNC Turning';
+  if (opLow.includes('marking') || opLow.includes('etch')) return m || 'Etching / Punch Station';
+  if (opLow.includes('final') || opLow.includes('pdi')) return m || 'Pre-Dispatch Bench';
+  if (opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack')) return m || 'Finished Goods Store';
+  return m || 'CNC / Machining';
+}
+
 /**
- * Matches an operation + characteristic against WM Industries' Tooling Library.
+ * Matches an operation + individual characteristic against WM Industries' Tooling Library.
+ * Characteristic-first matching prevents blanket-assigning drill/tap tools to milled/bored features.
  */
 function matchToolingLibrary(
   step: ProcessFlowStep,
   balloon: BalloonItem | null,
   library: ToolingLibraryItem[]
-): ToolingLibraryItem | null {
-  const opTxt = `${step.operation} ${step.machine}`.toLowerCase();
-  const charTxt = `${balloon?.parameter || ''} ${balloon?.specification || ''} ${balloon?.featureType || ''}`.toLowerCase();
+): {
+  toolingInsert: string;
+  cuttingSpeedRpm: string;
+  feedMmRev: string;
+  insertChangeFreq: string;
+  controlMethod: string;
+  reactionPlan: string;
+} | null {
+  const opLow = (step.operation || '').toLowerCase();
+  const machineLow = normalizeMachineForStep(step).toLowerCase();
+  const paramLow = (balloon?.parameter || '').toLowerCase();
+  const specLow = (balloon?.specification || '').toLowerCase();
+  const methodLow = (balloon?.measuringMethod || '').toLowerCase();
+  const fType = balloon?.featureType || 'other';
+  const nomVal = parseFloat((balloon?.nominal || balloon?.specification || '').replace(/[^\d.]/g, ''));
 
-  if (opTxt.includes('incoming') || opTxt.includes('marking') || opTxt.includes('final') || opTxt.includes('storage')) {
+  if (
+    opLow.includes('incoming') ||
+    opLow.includes('inward') ||
+    opLow.includes('marking') ||
+    opLow.includes('final') ||
+    opLow.includes('pdi') ||
+    opLow.includes('storage') ||
+    opLow.includes('store')
+  ) {
     return null;
   }
-  if (charTxt.includes('thread') || opTxt.includes('thread')) {
+
+  const fromLib = (hit: ToolingLibraryItem | undefined) =>
+    hit
+      ? {
+          toolingInsert: hit.tooling_insert,
+          cuttingSpeedRpm: hit.cutting_speed_rpm,
+          feedMmRev: hit.feed_mm_rev,
+          insertChangeFreq: hit.insert_change_freq,
+          controlMethod: hit.control_method,
+          reactionPlan: hit.reaction_plan,
+        }
+      : null;
+
+  // 1. External thread (OD Threading)
+  if (fType === 'thread' && methodLow.includes('ring')) {
     return (
-      library.find((t) =>
-        balloon?.measuringMethod?.toLowerCase().includes('ring')
-          ? t.operation_name.toLowerCase().includes('od thread')
-          : t.operation_name.toLowerCase().includes('drill')
-      ) || null
+      fromLib(library.find((t) => t.operation_name.toLowerCase().includes('od thread'))) || {
+        toolingInsert: 'Threading Insert (16ER)',
+        cuttingSpeedRpm: '350',
+        feedMmRev: '2.0',
+        insertChangeFreq: '50',
+        controlMethod: 'First-Piece & Hourly Thread Ring Gauge',
+        reactionPlan: 'Replace threading insert, verify pitch, quarantine last 5 parts',
+      }
     );
   }
-  if (charTxt.includes('drill') || charTxt.includes('tap') || opTxt.includes('drill')) {
-    return library.find((t) => t.operation_name.toLowerCase().includes('drill')) || null;
-  }
-  if (opTxt.includes('hmc') || opTxt.includes('cross bore') || opTxt.includes('milling')) {
-    return library.find((t) => t.operation_name.toLowerCase().includes('hmc')) || null;
-  }
-  if (opTxt.includes('pin') || opTxt.includes('grind')) {
-    return library.find((t) => t.operation_name.toLowerCase().includes('pin')) || null;
-  }
-  if (opTxt.includes('turning')) {
-    if (charTxt.includes('bore') || charTxt.includes('inner') || charTxt.includes('id')) {
-      return library.find((t) => t.tooling_insert.includes('TNMG')) || library[0] || null;
+
+  // 2. Internal thread / small drilled holes (<= Ø16mm) / tap drill depth
+  const isSmallDrillHole =
+    (fType === 'inner_diameter' || paramLow.includes('drill')) &&
+    Number.isFinite(nomVal) &&
+    nomVal <= 16;
+  const isSmallDrillDepth = fType === 'depth' && Number.isFinite(nomVal) && nomVal <= 25;
+
+  if (fType === 'thread' || isSmallDrillHole || (opLow.includes('drill') && !opLow.includes('cross bore'))) {
+    const hit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('drill')));
+    if (fType === 'thread') {
+      return {
+        toolingInsert: `${balloon?.specification || 'M10x1.5'} Tap`,
+        cuttingSpeedRpm: hit?.cuttingSpeedRpm || '900',
+        feedMmRev: hit?.feedMmRev || '80',
+        insertChangeFreq: hit?.insertChangeFreq || '60',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Replace worn tap and re-check previous 5 parts with Thread Plug Gauge',
+      };
     }
-    return library.find((t) => t.tooling_insert.includes('CNMG')) || library[0] || null;
+    return {
+      toolingInsert: isSmallDrillHole ? `Ø${nomVal} Drill / B4 Center Drill` : hit?.toolingInsert || 'Standard Tooling',
+      cuttingSpeedRpm: hit?.cuttingSpeedRpm || '900',
+      feedMmRev: hit?.feedMmRev || '80',
+      insertChangeFreq: hit?.insertChangeFreq || '60',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Replace worn drill/tap and check previous 5 parts',
+    };
   }
+
+  // 3. Surface finish / Radius / Chamfer / GD&T — controlled by machine tooling, no separate insert change
+  if (fType === 'surface_finish' || fType === 'radius' || fType === 'chamfer') {
+    return {
+      toolingInsert: 'Standard Tooling',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Check insert wear, replace insert, and re-verify surface/profile',
+    };
+  }
+
+  // 4. HMC / Cross Bore / Total Length Milling
+  if (
+    machineLow.includes('hmc') ||
+    opLow.includes('hmc') ||
+    opLow.includes('cross bore') ||
+    opLow.includes('total length') ||
+    opLow.includes('milling')
+  ) {
+    const hmcHit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('hmc')));
+    if (fType === 'inner_diameter' || fType === 'bore' || fType === 'gdt') {
+      return {
+        toolingInsert: 'Fine Boring Bar / Standard Tooling',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        controlMethod: 'First-Piece Setup Inspection Report / Stagewise Inspection Report',
+        reactionPlan: 'Check fixture locator, adjust boring bar offset, and re-verify 100% since last good check',
+      };
+    }
+    if (isSmallDrillDepth) {
+      return {
+        toolingInsert: 'Standard Tooling',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Adjust Z-axis depth offset and verify first piece',
+      };
+    }
+    return (
+      hmcHit || {
+        toolingInsert: 'NNMU 0.8',
+        cuttingSpeedRpm: '600',
+        feedMmRev: '150',
+        insertChangeFreq: '10',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Check fixture locator, replace insert, and re-verify',
+      }
+    );
+  }
+
+  // 5. Pin Dia Finish / Grinding
+  if (opLow.includes('pin') || opLow.includes('grind')) {
+    return fromLib(library.find((t) => t.operation_name.toLowerCase().includes('pin')));
+  }
+
+  // 6. CNC Turning / ID Rough Turning
+  if (opLow.includes('turning') || machineLow.includes('turning')) {
+    if (fType === 'depth') {
+      return {
+        toolingInsert: 'Standard Tooling',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt machine setup, adjust Z-offset, and re-approve setup',
+      };
+    }
+    if (fType === 'inner_diameter' || fType === 'bore' || paramLow.includes('id') || specLow.includes('197')) {
+      return (
+        fromLib(library.find((t) => t.tooling_insert.includes('TNMG'))) || {
+          toolingInsert: 'TNMG 0.4',
+          cuttingSpeedRpm: '400',
+          feedMmRev: '0.3',
+          insertChangeFreq: '60',
+          controlMethod: 'First-Piece Setup Inspection Report / Stagewise Inspection Report',
+          reactionPlan: 'Adjust tool wear offset and re-verify 100% since last good check',
+        }
+      );
+    }
+    return (
+      fromLib(library.find((t) => t.tooling_insert.includes('CNMG'))) || {
+        toolingInsert: 'CNMG 1.2',
+        cuttingSpeedRpm: '450',
+        feedMmRev: '0.2',
+        insertChangeFreq: '80',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt machine setup, adjust parameters, and re-approve setup',
+      }
+    );
+  }
+
   return null;
 }
 
@@ -152,53 +315,60 @@ export function generateControlPlanFromKnowledgeBase(
 
   for (const step of steps) {
     const opStr = String(step.step);
-    const opLow = step.operation.toLowerCase();
+    const opDesc = (step.operation || '').replace(/\bfinesh\b/gi, 'Finish');
+    const opLow = opDesc.toLowerCase();
+    const machineStation = normalizeMachineForStep(step);
     const stepBalloons = numbered.filter((b) => String(b.operationNo) === opStr);
+    const isIncoming = opLow.includes('incoming') || opLow.includes('inward');
 
     if (stepBalloons.length > 0) {
       for (const b of stepBalloons) {
         const tool = matchToolingLibrary(step, b, toolingLibrary);
-        const isIncoming = opLow.includes('incoming') || opLow.includes('inward');
-        const isTightOrCtq = Boolean(b.ctq) || b.measuringMethod.toLowerCase().includes('bore') || b.measuringMethod.toLowerCase().includes('micrometer');
+        const isTightOrCtq =
+          Boolean(b.ctq) ||
+          (b.minVal !== '-' && b.maxVal !== '-' && Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal)) <= 0.15);
 
         rows.push({
           id: crypto.randomUUID(),
           opNo: opStr,
-          processDesc: step.operation,
-          machineStation: step.machine || 'CNC / Machining',
+          processDesc: opDesc,
+          machineStation,
           balloonNo: b.balloonNo,
           productChar: b.parameter,
           specTolerance: b.specification,
           specialChar: b.ctq || '',
-          toolingInsert: isIncoming ? 'NA' : tool?.tooling_insert || 'Standard Tooling',
-          cuttingSpeedRpm: isIncoming ? 'N/A' : tool?.cutting_speed_rpm || 'N/A',
-          feedMmRev: isIncoming ? 'N/A' : tool?.feed_mm_rev || 'N/A',
-          insertChangeFreq: isIncoming ? 'N/A' : tool?.insert_change_freq || 'N/A',
-          evaluationTechnique: b.measuringMethod || tool?.evaluation_technique || 'Vernier Caliper',
+          toolingInsert: isIncoming ? 'NA' : tool?.toolingInsert || 'Standard Tooling',
+          cuttingSpeedRpm: isIncoming ? 'N/A' : tool?.cuttingSpeedRpm || 'N/A',
+          feedMmRev: isIncoming ? 'N/A' : tool?.feedMmRev || 'N/A',
+          insertChangeFreq: isIncoming ? 'N/A' : tool?.insertChangeFreq || 'N/A',
+          evaluationTechnique: b.measuringMethod || 'Vernier Caliper',
           sampleSize: isIncoming ? 'As per SP' : isTightOrCtq ? '1/Hr' : 'First piece',
-          responsibility: isIncoming ? 'Quality Inspector' : isTightOrCtq ? 'Quality Inspector / Operator' : 'Quality Inspector',
-          controlMethod:
-            step.controlMethod ||
-            tool?.control_method ||
-            (isTightOrCtq ? 'First-Piece & Stagewise Inspection Report' : 'First-Piece Setup Inspection Report'),
-          reactionPlan:
-            tool?.reaction_plan ||
-            (isIncoming
-              ? 'Hold lot, inform QA Head, and issue Supplier NC Log'
-              : 'Halt machine setup, adjust parameters, and re-approve setup'),
+          responsibility: isIncoming
+            ? 'Quality Inspector'
+            : isTightOrCtq
+              ? 'Quality Inspector / Operator'
+              : 'Quality Inspector',
+          controlMethod: isIncoming
+            ? 'Work Instruction of Inward Inspection / Inward Inspection Report'
+            : isTightOrCtq
+              ? 'First-Piece Setup Inspection Report / Stagewise Inspection Report'
+              : tool?.controlMethod || 'First-Piece Setup Inspection Report',
+          reactionPlan: isIncoming
+            ? 'Hold lot, inform QA Head, and issue Supplier NC Log'
+            : tool?.reactionPlan || 'Halt machine setup, adjust parameters, and re-approve setup',
         });
       }
     }
 
-    // Add standard administrative/verification rows for Incoming, Marking, Final PDI, Storage
-    if (opLow.includes('incoming') || opLow.includes('inward')) {
+    // Add standard administrative/verification rows matching WM Industries' manual Control Plan
+    if (isIncoming) {
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
-        processDesc: step.operation,
-        machineStation: step.machine || 'Receiving stock / Inward area',
+        processDesc: opDesc,
+        machineStation,
         balloonNo: '-',
-        productChar: 'MTC Verification & Free From Burr, Crack, Rust',
+        productChar: 'MTC Verification',
         specTolerance: 'As per Standard',
         specialChar: '',
         toolingInsert: 'NA',
@@ -208,15 +378,34 @@ export function generateControlPlanFromKnowledgeBase(
         evaluationTechnique: 'Visual & MTC Review',
         sampleSize: '1 per Lot',
         responsibility: 'Quality Inspector',
-        controlMethod: 'Work Instruction of Inward Inspection / Inward Log',
+        controlMethod: 'Work Instruction of Inward Inspection / Inward Inspection Report',
+        reactionPlan: 'Hold lot, inform QA Head, and issue Supplier NC Log',
+      });
+      rows.push({
+        id: crypto.randomUUID(),
+        opNo: opStr,
+        processDesc: opDesc,
+        machineStation,
+        balloonNo: '-',
+        productChar: 'Free From Burr, Crack, Rust',
+        specTolerance: 'Not Allowed',
+        specialChar: '',
+        toolingInsert: 'NA',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        evaluationTechnique: 'Visual',
+        sampleSize: '1',
+        responsibility: 'Operator',
+        controlMethod: 'Work Instruction of Inward Inspection / Inward Inspection Report',
         reactionPlan: 'Hold lot, inform QA Head, and issue Supplier NC Log',
       });
     } else if (opLow.includes('marking') || opLow.includes('etch')) {
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
-        processDesc: step.operation,
-        machineStation: step.machine || 'Etching / Punch Station',
+        processDesc: opDesc,
+        machineStation,
         balloonNo: '-',
         productChar: 'Sr No, Company Code, Heat Code, Part Name Clarity',
         specTolerance: 'Legible as per Drawing',
@@ -235,28 +424,28 @@ export function generateControlPlanFromKnowledgeBase(
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
-        processDesc: step.operation,
-        machineStation: step.machine || 'Pre-Dispatch Bench',
+        processDesc: opDesc,
+        machineStation,
         balloonNo: 'All',
-        productChar: 'All Ballooned Dimensions & Visual Aesthetics',
+        productChar: 'Dimensions & Visual as per PDI Report',
         specTolerance: 'Master Drawing',
         specialChar: '',
         toolingInsert: 'All Master Gauges',
         cuttingSpeedRpm: 'N/A',
         feedMmRev: 'N/A',
         insertChangeFreq: 'N/A',
-        evaluationTechnique: 'Instruments per PDIR',
+        evaluationTechnique: 'Instruments & Gauges as per PDIR',
         sampleSize: 'As per SP',
         responsibility: 'Quality Inspector',
         controlMethod: 'Final PDI Report & Visual Release Sign-off',
-        reactionPlan: 'Hold shipment lot, route to MRB for 100% check',
+        reactionPlan: 'Hold shipment lot, route to Material Review Board (MRB) for 100% check',
       });
     } else if (opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack')) {
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
-        processDesc: step.operation,
-        machineStation: step.machine || 'Finished Goods Store',
+        processDesc: opDesc,
+        machineStation,
         balloonNo: '-',
         productChar: 'Rust Oil, Thread Protection Cap, Wooden Box Packing',
         specTolerance: 'As per Packing Std',
@@ -265,7 +454,7 @@ export function generateControlPlanFromKnowledgeBase(
         cuttingSpeedRpm: 'N/A',
         feedMmRev: 'N/A',
         insertChangeFreq: 'N/A',
-        evaluationTechnique: 'Visual & Bin Tag',
+        evaluationTechnique: 'Storage with Identification Tag',
         sampleSize: '100%',
         responsibility: 'Quality Inspector',
         controlMethod: 'Identification Tag / Store WI',

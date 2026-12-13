@@ -288,11 +288,14 @@ export async function mapBalloonsToOpsAI(
   const data = await callProcessFlowEdge({
     mode: 'map_balloons',
     partName,
-    steps: steps.map(({ step, operation, machine, productChars }) => ({
+    steps: steps.map(({ step, symbol, operation, machine, productChars, processChars, controlMethod }) => ({
       step,
+      symbol,
       operation,
       machine,
       productChars,
+      processChars,
+      controlMethod,
     })),
     balloons: numbered,
   });
@@ -307,7 +310,12 @@ export async function fetchPlantKnowledgeBase(): Promise<{
   pfdTemplates: ProcessFlowTemplate[];
 }> {
   const [settingsRes, instRes, fmeaRes, toolRes, pfdRes] = await Promise.all([
-    supabase.from('ppap_plant_settings').select('*').limit(1).maybeSingle(),
+    supabase
+      .from('ppap_plant_settings')
+      .select('*')
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
     supabase.from('ppap_instruments').select('*').order('instrument_name'),
     supabase.from('ppap_fmea_library').select('*').order('process_step'),
     supabase.from('ppap_tooling_library').select('*').order('operation_name'),
@@ -323,11 +331,43 @@ export async function fetchPlantKnowledgeBase(): Promise<{
 }
 
 export async function savePlantSettings(settings: PlantSettings): Promise<PlantSettings> {
-  if (settings.id) {
+  // Always update the existing singleton row if one exists (prevents stale duplicate rows)
+  let targetId = settings.id;
+  if (!targetId) {
+    const { data: existing } = await supabase
+      .from('ppap_plant_settings')
+      .select('id')
+      .order('updated_at', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (existing?.id) targetId = existing.id;
+  }
+
+  const payload = {
+    supplier_name: settings.supplier_name,
+    supplier_code: settings.supplier_code,
+    supplier_address: settings.supplier_address,
+    supplier_city: settings.supplier_city,
+    supplier_postal: settings.supplier_postal,
+    supplier_country: settings.supplier_country,
+    prepared_by: settings.prepared_by,
+    approved_by: settings.approved_by,
+    approver_title: settings.approver_title,
+    approver_phone: settings.approver_phone,
+    core_team: settings.core_team,
+    lab_name: settings.lab_name,
+    lab_scope: settings.lab_scope,
+    lab_nabl: settings.lab_nabl,
+    default_customer: settings.default_customer,
+    customer_address: settings.customer_address,
+    updated_at: new Date().toISOString(),
+  };
+
+  if (targetId) {
     const { data, error } = await supabase
       .from('ppap_plant_settings')
-      .update({ ...settings, updated_at: new Date().toISOString() })
-      .eq('id', settings.id)
+      .update(payload)
+      .eq('id', targetId)
       .select('*')
       .single();
     if (error) throw error;
@@ -335,7 +375,7 @@ export async function savePlantSettings(settings: PlantSettings): Promise<PlantS
   }
   const { data, error } = await supabase
     .from('ppap_plant_settings')
-    .insert(settings)
+    .insert(payload)
     .select('*')
     .single();
   if (error) throw error;

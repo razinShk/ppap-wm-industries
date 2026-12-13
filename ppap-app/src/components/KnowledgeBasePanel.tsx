@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Wrench,
   ShieldAlert,
@@ -93,6 +93,14 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
       customer_address: 'Eighth Avenue DTA World City, Dist-Chengalpattu, Chennai-603004, India',
     }
   );
+  const [savingPlant, setSavingPlant] = useState(false);
+
+  // Sync local form whenever Supabase plantSettings finishes loading or refreshes
+  useEffect(() => {
+    if (settings) {
+      setLocalSettings(settings);
+    }
+  }, [settings]);
 
   // Quick-add states
   const [newInst, setNewInst] = useState({
@@ -192,13 +200,16 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
   }
 
   async function handleSavePlant() {
+    setSavingPlant(true);
     try {
       const saved = await savePlantSettings(localSettings);
       setLocalSettings(saved);
       await onRefresh();
-      onToast('Plant & Lab Profile saved to Supabase!');
+      onToast('Plant & NABL Lab Profile saved — will appear in all exported Excel sheets!');
     } catch (err: any) {
       onError(err?.message || 'Failed to save Plant Profile');
+    } finally {
+      setSavingPlant(false);
     }
   }
 
@@ -646,6 +657,22 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
                 />
               </label>
+              <label className="block text-xs">
+                <span className="font-semibold text-slate-600">Approver Title</span>
+                <input
+                  value={localSettings.approver_title}
+                  onChange={(e) => setLocalSettings({ ...localSettings, approver_title: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                />
+              </label>
+              <label className="block text-xs">
+                <span className="font-semibold text-slate-600">Approver Phone</span>
+                <input
+                  value={localSettings.approver_phone}
+                  onChange={(e) => setLocalSettings({ ...localSettings, approver_phone: e.target.value })}
+                  className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 font-mono text-slate-800"
+                />
+              </label>
               <label className="block text-xs md:col-span-2">
                 <span className="font-semibold text-slate-600">PPAP Core Team</span>
                 <input
@@ -670,6 +697,14 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
                   className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
                 />
               </label>
+              <label className="flex items-center gap-2 text-xs md:col-span-2">
+                <input
+                  type="checkbox"
+                  checked={localSettings.lab_nabl !== false}
+                  onChange={(e) => setLocalSettings({ ...localSettings, lab_nabl: e.target.checked })}
+                />
+                <span className="font-semibold text-slate-700">NABL Accredited Laboratory (YES in Qualified Lab Excel sheet)</span>
+              </label>
               <label className="block text-xs">
                 <span className="font-semibold text-slate-600">Default Customer</span>
                 <input
@@ -691,11 +726,12 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
             <div className="flex justify-end">
               <button
                 type="button"
+                disabled={savingPlant}
                 onClick={handleSavePlant}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-60"
               >
                 <Save className="h-3.5 w-3.5" />
-                Save Plant &amp; Lab Profile
+                {savingPlant ? 'Saving…' : 'Save Plant & Lab Profile'}
               </button>
             </div>
           </div>

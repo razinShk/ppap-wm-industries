@@ -123,30 +123,50 @@ export function addControlPlanSheet(
   const ws = wb.addWorksheet('Control Plan', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
-  [8, 24, 24, 24, 20, 8, 18, 11, 11, 12, 20, 14, 18, 28, 34].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  [8, 22, 24, 24, 20, 9, 18, 11, 11, 12, 20, 14, 18, 28, 34].forEach((w, i) => (ws.getColumn(i + 1).width = w));
 
+  // Row 1: Title Banner (exact WM Industries Control Plan style)
   ws.mergeCells('A1:O1');
-  ws.getCell('A1').value = 'CONTROL PLAN (PRODUCTION)';
+  ws.getCell('A1').value = 'CONTROL PLAN';
   style(ws.getCell('A1'), { bold: true, size: 15, fill: 'FFE2E8F0' });
-  ws.getRow(1).height = 24;
+  ws.getRow(1).height = 26;
 
-  const meta = [
-    [`CONTROL PLAN NO.: WMI/CP/${header.partNo || 'DRAFT'}`, `KEY CONTACT: ${settings?.approved_by || 'Mr. Vinayak Aute'}`, `DATE (ORIG): ${header.inspectionDate || ''}`],
-    [`PART NUMBER / REV: ${header.partNo || ''} / ${header.drawingRev || '00'}`, `CORE TEAM: ${settings?.core_team || 'QA & Production Team'}`, `DRG REV DATE: ${header.revDate || ''}`],
-    [`PART DESCRIPTION: ${header.partName || ''}`, `CUSTOMER: ${sanitizeCustomerName(header.customerName)}`, `SUPPLIER: ${settings?.supplier_name || 'WM Industries'}`],
+  // Rows 3–10: Standard AIAG / WM Industries 3-block Header
+  const revDateStr = header.revDate || header.inspectionDate || '';
+  const origDateStr = header.inspectionDate || '';
+  const revStr = header.drawingRev || '00';
+  const contactStr = `${settings?.approved_by || 'Mr. Vinayak Aute'}${settings?.approver_phone ? ` (${settings.approver_phone})` : ''}`;
+
+  const headerBlocks: Array<[string, string, string]> = [
+    ['☐ Prototype        ☐ Pre-Launch        ☑ Production', `KEY CONTACT / PHONE: ${contactStr}`, `DATE (ORIGINAL): ${origDateStr}`],
+    [`CONTROL PLAN NO.: WMI/CP/${header.partNo || 'DRAFT'}`, `CORE TEAM: ${settings?.core_team || 'Gaurav Deshpande, Mr. Vinayak Aute, Mr. Rakesh, Mr. Ashraf'}`, `DRG DATE REVISED / Rev.: ${revDateStr} & ${revStr}`],
+    [`PART NUMBER / LATEST CHANGE LEVEL: ${header.partNo || ''} / ${revStr}`, `SUPPLIER PLANT APPROVAL DATE: ${origDateStr}`, 'CUSTOMER ENGINEERING APPROVAL DATE: --'],
+    [`DOC REV NO. & DATE: ${revStr} / ${origDateStr}`, `SUPPLIER: ${settings?.supplier_name || 'WM Industries'} (${settings?.supplier_code || 'WMI'})`, 'CUSTOMER QUALITY APPROVAL DATE: --'],
+    [`PART DESCRIPTION: ${header.partName || ''}`, `CUSTOMER: ${sanitizeCustomerName(header.customerName)}`, 'OTHER APPROVAL DATE (If Required): --'],
   ];
-  meta.forEach(([m1, m2, m3], i) => {
+  headerBlocks.forEach(([left, mid, right], i) => {
     const r = 3 + i;
-    ws.mergeCells(r, 1, r, 5);
-    ws.mergeCells(r, 6, r, 11);
+    ws.mergeCells(r, 1, r, 6);
+    ws.mergeCells(r, 7, r, 11);
     ws.mergeCells(r, 12, r, 15);
-    ws.getCell(r, 1).value = m1;
-    ws.getCell(r, 6).value = m2;
-    ws.getCell(r, 12).value = m3;
-    [1, 6, 12].forEach((c) => style(ws.getCell(r, c), { bold: true, align: 'left', size: 9 }));
+    ws.getCell(r, 1).value = left;
+    ws.getCell(r, 7).value = mid;
+    ws.getCell(r, 12).value = right;
+    [1, 7, 12].forEach((c) => style(ws.getCell(r, c), { bold: i === 0 || c === 1, align: 'left', size: 9, fill: i === 0 ? 'FFF8FAFC' : undefined }));
     ws.getRow(r).height = 20;
   });
 
+  // Row 9: Grouped Section Header Band (matching WM Industries Row 11 "Process Characteristics")
+  ws.mergeCells('A9:F9');
+  ws.getCell('A9').value = 'Process & Product Characteristics';
+  ws.mergeCells('G9:J9');
+  ws.getCell('G9').value = 'Process Characteristics';
+  ws.mergeCells('K9:O9');
+  ws.getCell('K9').value = 'Evaluation, Control Methods & Reaction Plan';
+  [1, 7, 11].forEach((c) => style(ws.getCell(9, c), { bold: true, size: 10, fill: 'FFCBD5E1' }));
+  ws.getRow(9).height = 20;
+
+  // Row 10: Exact 15 WM Industries Control Plan Column Headers
   const headers = [
     'Op. No.',
     'Process / Operation Description',
@@ -165,14 +185,16 @@ export function addControlPlanSheet(
     'Reaction Plan (Action on Deviation)',
   ];
   headers.forEach((h, i) => {
-    const c = ws.getCell(7, i + 1);
+    const c = ws.getCell(10, i + 1);
     c.value = h;
     style(c, { bold: true, size: 9, fill: 'FFE2E8F0' });
   });
-  ws.getRow(7).height = 28;
+  ws.getRow(10).height = 28;
 
+  // Data Rows (Row 11+): Group consecutive rows by Op. No. and vertically merge Cols A, B, C (and O when identical)
+  const startDataRow = 11;
   rows.forEach((row, idx) => {
-    const r = 8 + idx;
+    const r = startDataRow + idx;
     const vals = [
       row.opNo,
       row.processDesc,
@@ -203,6 +225,34 @@ export function addControlPlanSheet(
     });
     ws.getRow(r).height = 24;
   });
+
+  // Vertically merge Op. No. (1), Process Description (2), Machine/Station (3) per operation group
+  let grpStart = 0;
+  while (grpStart < rows.length) {
+    const opKey = `${rows[grpStart].opNo}||${rows[grpStart].processDesc}`;
+    let grpEnd = grpStart;
+    while (
+      grpEnd + 1 < rows.length &&
+      `${rows[grpEnd + 1].opNo}||${rows[grpEnd + 1].processDesc}` === opKey
+    ) {
+      grpEnd++;
+    }
+    if (grpEnd > grpStart) {
+      const r1 = startDataRow + grpStart;
+      const r2 = startDataRow + grpEnd;
+      ws.mergeCells(r1, 1, r2, 1);
+      ws.mergeCells(r1, 2, r2, 2);
+      ws.mergeCells(r1, 3, r2, 3);
+      // Merge Reaction Plan (Col 15) if all rows in this operation share the same reaction plan
+      const sameReaction = rows
+        .slice(grpStart, grpEnd + 1)
+        .every((x) => x.reactionPlan === rows[grpStart].reactionPlan);
+      if (sameReaction) {
+        ws.mergeCells(r1, 15, r2, 15);
+      }
+    }
+    grpStart = grpEnd + 1;
+  }
 }
 
 export function addPfmeaSheet(
@@ -214,21 +264,38 @@ export function addPfmeaSheet(
   const ws = wb.addWorksheet('PFMEA', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
   });
-  [22, 28, 34, 6, 6, 24, 24, 24, 6, 26, 26, 6, 8, 22, 16].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  // Full 20 AIAG / WM Industries PFMEA columns (A..T)
+  [20, 26, 36, 5, 5, 22, 22, 22, 5, 24, 24, 5, 7, 20, 14, 16, 5, 5, 5, 7].forEach(
+    (w, i) => (ws.getColumn(i + 1).width = w)
+  );
 
-  ws.mergeCells('A1:O1');
-  ws.getCell('A1').value = `POTENTIAL FAILURE MODE AND EFFECTS ANALYSIS (PROCESS FMEA) — WMI/PFMEA/${header.partNo || 'DRAFT'}`;
+  ws.mergeCells('A1:N1');
+  ws.getCell('A1').value = 'POTENTIAL FAILURE MODE AND EFFECTS ANALYSIS (PROCESS FMEA)';
   style(ws.getCell('A1'), { bold: true, size: 14, fill: 'FFE2E8F0' });
+  ws.mergeCells('O1:T1');
+  ws.getCell('O1').value = `FMEA Number: WMI/PFMEA/${header.partNo || 'DRAFT'}`;
+  style(ws.getCell('O1'), { bold: true, size: 10, fill: 'FFE2E8F0', align: 'left' });
   ws.getRow(1).height = 24;
 
-  ws.mergeCells('A2:E2');
-  ws.getCell('A2').value = `Item: ${header.partName || ''} (${header.partNo || ''}) | Rev: ${header.drawingRev || '00'}`;
-  ws.mergeCells('F2:J2');
-  ws.getCell('F2').value = `Process Responsibility: ${settings?.approved_by || 'Mr. Vinayak Aute'} | Core Team: ${settings?.core_team || ''}`;
-  ws.mergeCells('K2:O2');
-  ws.getCell('K2').value = `Customer: ${sanitizeCustomerName(header.customerName)} | Note: RPN > 100 requires mandatory action.`;
-  [1, 6, 11].forEach((c) => style(ws.getCell(2, c), { bold: true, size: 9, align: 'left' }));
-  ws.getRow(2).height = 22;
+  const origDate = header.inspectionDate || '';
+  const revDate = header.revDate || origDate;
+  const revNo = header.drawingRev || '00';
+  const metaRows: Array<[string, string, string]> = [
+    [`Item: ${header.partName || ''} (${header.partNo || ''})`, `Process Responsibility: ${settings?.approved_by || 'Mr. Vinayak Aute'}`, `Prepared By: ${settings?.prepared_by || 'Mr. Rakesh'}`],
+    [`Customer: ${sanitizeCustomerName(header.customerName)}`, `Key Date / Original Date: ${origDate}`, `Doc Rev Date & No: ${origDate} & ${revNo}`],
+    [`Core Team: ${settings?.core_team || 'Gaurav Deshpande, Mr. Vinayak Aute, Mr. Rakesh, Mr. Ashraf'}`, 'NOTE: RPN > 100 must be taken up for further actions.', `Drg Latest Rev & Date: ${revNo} - ${revDate}`],
+  ];
+  metaRows.forEach(([m1, m2, m3], i) => {
+    const r = 2 + i;
+    ws.mergeCells(r, 1, r, 7);
+    ws.mergeCells(r, 8, r, 14);
+    ws.mergeCells(r, 15, r, 20);
+    ws.getCell(r, 1).value = m1;
+    ws.getCell(r, 8).value = m2;
+    ws.getCell(r, 15).value = m3;
+    [1, 8, 15].forEach((c) => style(ws.getCell(r, c), { bold: true, size: 9, align: 'left' }));
+    ws.getRow(r).height = 20;
+  });
 
   const headers = [
     'Op. No. / Process Step',
@@ -245,44 +312,72 @@ export function addPfmeaSheet(
     'DET',
     'RPN',
     'Recommended Action(s)',
-    'Responsibility',
+    'Responsibility & Target Date',
+    'Actions Taken',
+    'S',
+    'O',
+    'D',
+    'RPN',
   ];
   headers.forEach((h, i) => {
-    const c = ws.getCell(4, i + 1);
+    const c = ws.getCell(6, i + 1);
     c.value = h;
-    style(c, { bold: true, size: 9, fill: 'FFE2E8F0' });
+    style(c, { bold: true, size: 9, fill: i >= 15 ? 'FFDBEAFE' : 'FFE2E8F0' });
   });
-  ws.getRow(4).height = 28;
+  ws.getRow(6).height = 28;
 
-  rows.forEach((row, idx) => {
-    const r = 5 + idx;
+  // Each PFMEA step uses 3 clean sub-rows for Next / Customer / End User Effects (matching WM Industries manual PFMEA)
+  let curRow = 7;
+  for (const row of rows) {
+    const r1 = curRow;
+    const r2 = curRow + 1;
+    const r3 = curRow + 2;
     const rpn = row.sev * row.occ * row.det;
-    ws.getCell(r, 1).value = row.processStep;
-    ws.getCell(r, 2).value = row.failureMode;
-    ws.getCell(r, 3).value = `Next: ${row.effectNext}\nCustomer: ${row.effectCustomer}\nEnd User: ${row.effectEndUser}`;
-    ws.getCell(r, 4).value = row.cc;
-    ws.getCell(r, 5).value = row.sev;
-    ws.getCell(r, 6).value = row.causeMan;
-    ws.getCell(r, 7).value = row.causeMachine;
-    ws.getCell(r, 8).value = row.causeMethod;
-    ws.getCell(r, 9).value = row.occ;
-    ws.getCell(r, 10).value = row.preventionControl;
-    ws.getCell(r, 11).value = row.detectionControl;
-    ws.getCell(r, 12).value = row.det;
-    ws.getCell(r, 13).value = { formula: `E${r}*I${r}*L${r}`, result: rpn };
-    ws.getCell(r, 14).value = row.recommendedAction;
-    ws.getCell(r, 15).value = row.responsibility;
 
-    for (let c = 1; c <= 15; c++) {
-      style(ws.getCell(r, c), {
+    ws.getCell(r1, 1).value = row.processStep;
+    ws.getCell(r1, 2).value = row.failureMode;
+    ws.getCell(r1, 3).value = `Next: ${row.effectNext}`;
+    ws.getCell(r2, 3).value = `Customer: ${row.effectCustomer}`;
+    ws.getCell(r3, 3).value = `End User: ${row.effectEndUser}`;
+    ws.getCell(r1, 4).value = row.cc;
+    ws.getCell(r1, 5).value = row.sev;
+    ws.getCell(r1, 6).value = row.causeMan;
+    ws.getCell(r1, 7).value = row.causeMachine;
+    ws.getCell(r1, 8).value = row.causeMethod;
+    ws.getCell(r1, 9).value = row.occ;
+    ws.getCell(r1, 10).value = row.preventionControl;
+    ws.getCell(r1, 11).value = row.detectionControl;
+    ws.getCell(r1, 12).value = row.det;
+    ws.getCell(r1, 13).value = { formula: `E${r1}*I${r1}*L${r1}`, result: rpn };
+    ws.getCell(r1, 14).value = row.recommendedAction;
+    ws.getCell(r1, 15).value = row.responsibility;
+    ws.getCell(r1, 16).value = '';
+    ws.getCell(r1, 17).value = '';
+    ws.getCell(r1, 18).value = '';
+    ws.getCell(r1, 19).value = '';
+    ws.getCell(r1, 20).value = {
+      formula: `IF(AND(ISNUMBER(Q${r1}),ISNUMBER(R${r1}),ISNUMBER(S${r1})),Q${r1}*R${r1}*S${r1},"")`,
+    };
+
+    for (let c = 1; c <= 20; c++) {
+      if (c !== 3) {
+        ws.mergeCells(r1, c, r3, c);
+      }
+      const centerCols = [4, 5, 9, 12, 13, 15, 17, 18, 19, 20];
+      style(ws.getCell(r1, c), {
         size: 9,
-        align: [4, 5, 9, 12, 13, 15].includes(c) ? 'center' : 'left',
-        bold: c === 1 || c === 4 || c === 13,
+        align: centerCols.includes(c) ? 'center' : 'left',
+        bold: c === 1 || c === 4 || c === 13 || c === 20,
         fill: c === 13 && rpn > 100 ? 'FFFEE2E2' : undefined,
       });
     }
-    ws.getRow(r).height = 46;
-  });
+    style(ws.getCell(r2, 3), { size: 9, align: 'left' });
+    style(ws.getCell(r3, 3), { size: 9, align: 'left' });
+    ws.getRow(r1).height = 24;
+    ws.getRow(r2).height = 24;
+    ws.getRow(r3).height = 24;
+    curRow += 3;
+  }
 }
 
 export function addSpcSheet(

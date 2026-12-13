@@ -407,8 +407,10 @@ export async function exportDimensionalResultExcel(
   ws.getRow(6).height = 18;
 
   // Metadata Row 7
+  const supplierDisplay = extras?.plantSettings?.supplier_name || header.supplierName || 'W M INDUSTRIES';
+  const supplierCodeDisplay = extras?.plantSettings?.supplier_code || header.supplierCode || 'WMI';
   ws.mergeCells('B7:F7');
-  ws.getCell('B7').value = `Supplier Name : ${header.supplierName || 'W M INDUSTRIES'}`;
+  ws.getCell('B7').value = `Supplier Name : ${supplierDisplay}`;
   ws.mergeCells('G7:J7');
   ws.getCell('G7').value = `Part No: ${header.partNo || ''}`;
   ws.mergeCells('K7:P7');
@@ -423,7 +425,7 @@ export async function exportDimensionalResultExcel(
 
   // Metadata Row 8
   ws.mergeCells('B8:C8');
-  ws.getCell('B8').value = `Supplier Code : ${header.supplierCode || 'WMI'}`;
+  ws.getCell('B8').value = `Supplier Code : ${supplierCodeDisplay}`;
   ws.mergeCells('D8:F8');
   ws.getCell('D8').value = 'Invoice no:';
   ws.mergeCells('G8:L8');
