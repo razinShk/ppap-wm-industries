@@ -1,0 +1,21 @@
+# Confidential company engineering drawings, manual PPAPs, and generated outputs
+*.xlsx
+*.xlsm
+*.pdf
+DesignDrawing/
+extracted_ppap/
+outputs/
+
+# Secrets & local env
+.env
+.env.local
+.env.*.local
+
+# Dependencies & build outputs
+node_modules/
+dist/
+*.tsbuildinfo
+.venv/
+__pycache__/
+*.pyc
+.DS_Store

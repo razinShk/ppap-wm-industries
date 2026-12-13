@@ -1,0 +1,314 @@
+import React, { useRef, useState } from 'react';
+import {
+  ZoomIn,
+  ZoomOut,
+  Maximize2,
+  PlusCircle,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  RotateCw,
+} from 'lucide-react';
+import type { BalloonItem, RenderedDrawing } from '../types';
+import { nearestEdgePoint } from '../lib/balloonPlacer';
+
+interface Props {
+  drawing: RenderedDrawing | null;
+  balloons: BalloonItem[];
+  selectedId: string | null;
+  onSelect: (id: string | null) => void;
+  onMoveBalloon: (id: string, xNorm: number, yNorm: number) => void;
+  onAddBalloonAt: (xNorm: number, yNorm: number) => void;
+  onRotateDrawing: (angleDeg: 90 | -90 | 180) => void;
+}
+
+export const BalloonCanvas: React.FC<Props> = ({
+  drawing,
+  balloons,
+  selectedId,
+  onSelect,
+  onMoveBalloon,
+  onAddBalloonAt,
+  onRotateDrawing,
+}) => {
+  const [zoom, setZoom] = useState(1);
+  const [addMode, setAddMode] = useState(false);
+  const [showBoxes, setShowBoxes] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const numbered = balloons.filter((b) => !b.isVisual && b.balloonX != null && b.balloonY != null);
+
+  function clientToNorm(clientX: number, clientY: number): { x: number; y: number } | null {
+    const svg = svgRef.current;
+    if (!svg) return null;
+    const rect = svg.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+    const x = Math.max(10, Math.min(990, ((clientX - rect.left) / rect.width) * 1000));
+    const y = Math.max(10, Math.min(990, ((clientY - rect.top) / rect.height) * 1000));
+    return { x: Math.round(x * 10) / 10, y: Math.round(y * 10) / 10 };
+  }
+
+  function handlePointerMove(e: React.PointerEvent<SVGSVGElement>) {
+    if (!draggingId) return;
+    const pt = clientToNorm(e.clientX, e.clientY);
+    if (pt) onMoveBalloon(draggingId, pt.x, pt.y);
+  }
+
+  function handlePointerUp() {
+    setDraggingId(null);
+  }
+
+  function handleSvgClick(e: React.MouseEvent<SVGSVGElement>) {
+    if (!addMode) return;
+    const pt = clientToNorm(e.clientX, e.clientY);
+    if (pt) {
+      onAddBalloonAt(pt.x, pt.y);
+      setAddMode(false);
+    }
+  }
+
+  if (!drawing) {
+    return (
+      <div className="flex h-full flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-white p-8 text-center">
+        <p className="text-base font-semibold text-slate-700">No Engineering Drawing Loaded</p>
+        <p className="mt-1 max-w-md text-sm text-slate-500">
+          Upload a <strong>PDF</strong> or <strong>PNG</strong> drawing above, or select one directly from your local{' '}
+          <code className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-700">DesignDrawing/</code> folder.
+        </p>
+      </div>
+    );
+  }
+
+  const aspect = drawing.height / drawing.width;
+  const viewH = Math.round(1000 * aspect);
+  const toSvgY = (normY: number) => (normY / 1000) * viewH;
+  const radius = Math.max(12, Math.min(18, viewH * 0.019));
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs">
+      {/* Canvas Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.25).toFixed(2)))}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Zoom out"
+          >
+            <ZoomOut className="h-3.5 w-3.5" />
+          </button>
+          <span className="min-w-12 text-center text-xs font-semibold text-slate-600">
+            {Math.round(zoom * 100)}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Zoom in"
+          >
+            <ZoomIn className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setZoom(1)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Reset zoom"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+            Fit
+          </button>
+
+          <div className="mx-1 h-4 w-px bg-slate-200" />
+
+          <button
+            type="button"
+            onClick={() => onRotateDrawing(-90)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Rotate 90° counter-clockwise before running AI"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            -90°
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotateDrawing(90)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Rotate 90° clockwise before running AI"
+          >
+            <RotateCw className="h-3.5 w-3.5" />
+            +90°
+          </button>
+          <button
+            type="button"
+            onClick={() => onRotateDrawing(180)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            title="Rotate 180° before running AI"
+          >
+            180°
+          </button>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowBoxes((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
+              showBoxes
+                ? 'border-amber-300 bg-amber-50 text-amber-800'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            {showBoxes ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+            AI Boxes
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddMode((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
+              addMode
+                ? 'bg-blue-600 text-white shadow-xs'
+                : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+            }`}
+          >
+            <PlusCircle className="h-3.5 w-3.5" />
+            {addMode ? 'Click Drawing to Place…' : 'Add Balloon'}
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Drawing Viewport */}
+      <div className="relative flex-1 overflow-auto p-3">
+        <div
+          className="relative mx-auto bg-white shadow-md"
+          style={{ width: `${zoom * 100}%`, maxWidth: zoom === 1 ? '100%' : 'none' }}
+        >
+          <img
+            src={drawing.dataUrl}
+            alt={drawing.fileName}
+            className="block h-auto w-full select-none"
+            draggable={false}
+          />
+          <svg
+            ref={svgRef}
+            viewBox={`0 0 1000 ${viewH}`}
+            className={`absolute inset-0 h-full w-full ${
+              addMode ? 'cursor-crosshair' : draggingId ? 'cursor-grabbing' : 'cursor-default'
+            }`}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            onPointerLeave={handlePointerUp}
+            onClick={handleSvgClick}
+          >
+            {numbered.map((item) => {
+              const cx = item.balloonX!;
+              const cy = toSvgY(item.balloonY!);
+              const isSel = item.id === selectedId;
+              const strokeColor = isSel
+                ? '#dc2626'
+                : item.needsVerification
+                  ? '#d97706'
+                  : '#1d4ed8';
+
+              let tx = cx;
+              let ty = cy;
+              let hasTarget = false;
+              let bx = 0;
+              let by = 0;
+              let bw = 0;
+              let bh = 0;
+
+              if (item.bbox) {
+                const [ymin, xmin, ymax, xmax] = item.bbox;
+                bx = xmin;
+                by = toSvgY(ymin);
+                bw = xmax - xmin;
+                bh = toSvgY(ymax) - by;
+                const edgePt = nearestEdgePoint(cx, cy, bx, by, bx + bw, by + bh);
+                tx = edgePt.x;
+                ty = edgePt.y;
+                hasTarget = Math.hypot(tx - cx, ty - cy) > radius + 3;
+              }
+
+              const angle = Math.atan2(ty - cy, tx - cx);
+              const arrowLen = Math.max(5.5, radius * 0.45);
+              const ax1 = tx - arrowLen * Math.cos(angle - Math.PI / 6);
+              const ay1 = ty - arrowLen * Math.sin(angle - Math.PI / 6);
+              const ax2 = tx - arrowLen * Math.cos(angle + Math.PI / 6);
+              const ay2 = ty - arrowLen * Math.sin(angle + Math.PI / 6);
+
+              return (
+                <g key={item.id}>
+                  {showBoxes && item.bbox && (
+                    <rect
+                      x={bx}
+                      y={by}
+                      width={bw}
+                      height={bh}
+                      fill={isSel ? 'rgba(220,38,38,0.12)' : 'rgba(245,158,11,0.12)'}
+                      stroke={isSel ? '#dc2626' : '#d97706'}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 2"
+                    />
+                  )}
+                  {hasTarget && (
+                    <>
+                      <line
+                        x1={cx}
+                        y1={cy}
+                        x2={tx}
+                        y2={ty}
+                        stroke={strokeColor}
+                        strokeWidth={isSel ? 2.4 : 1.7}
+                      />
+                      <polygon
+                        points={`${tx},${ty} ${ax1},${ay1} ${ax2},${ay2}`}
+                        fill={strokeColor}
+                      />
+                    </>
+                  )}
+                  <g
+                    className="cursor-grab active:cursor-grabbing"
+                    onPointerDown={(e) => {
+                      if (addMode) return;
+                      e.stopPropagation();
+                      (e.target as Element).setPointerCapture?.(e.pointerId);
+                      onSelect(item.id);
+                      setDraggingId(item.id);
+                    }}
+                    onClick={(e) => {
+                      if (addMode) return;
+                      e.stopPropagation();
+                      onSelect(item.id);
+                    }}
+                  >
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={isSel ? radius * 1.15 : radius}
+                      fill="#ffffff"
+                      stroke={strokeColor}
+                      strokeWidth={isSel ? 3 : 2.2}
+                    />
+                    <text
+                      x={cx}
+                      y={cy + 0.5}
+                      textAnchor="middle"
+                      dominantBaseline="central"
+                      fill={strokeColor}
+                      fontSize={radius * 1.05}
+                      fontWeight={700}
+                      className="select-none"
+                    >
+                      {item.balloonNo}
+                    </text>
+                  </g>
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </div>
+    </div>
+  );
+};

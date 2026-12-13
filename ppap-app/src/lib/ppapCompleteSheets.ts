@@ -1,0 +1,687 @@
+import ExcelJS from 'exceljs';
+import type {
+  ControlPlanRow,
+  DrawingHeader,
+  MsaStudyConfig,
+  PackagingConfig,
+  PfmeaRow,
+  PlantSettings,
+  PpapIndexItem,
+  PswConfig,
+  SpcConfig,
+} from '../types';
+import { sanitizeCustomerName } from './engineeringRules';
+
+const THIN_BORDER: Partial<ExcelJS.Borders> = {
+  top: { style: 'thin', color: { argb: 'FF334155' } },
+  left: { style: 'thin', color: { argb: 'FF334155' } },
+  bottom: { style: 'thin', color: { argb: 'FF334155' } },
+  right: { style: 'thin', color: { argb: 'FF334155' } },
+};
+
+function style(
+  cell: ExcelJS.Cell,
+  opts: {
+    bold?: boolean;
+    size?: number;
+    align?: 'left' | 'center' | 'right';
+    fill?: string;
+    border?: boolean;
+  } = {}
+) {
+  cell.font = {
+    name: 'Calibri',
+    size: opts.size ?? 10,
+    bold: opts.bold ?? false,
+    color: { argb: 'FF0F172A' },
+  };
+  cell.alignment = {
+    horizontal: opts.align ?? 'center',
+    vertical: 'middle',
+    wrapText: true,
+  };
+  if (opts.fill) {
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: opts.fill } };
+  }
+  if (opts.border !== false) cell.border = THIN_BORDER;
+}
+
+export function addIndexSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  items: PpapIndexItem[],
+  psw: PswConfig,
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('INDEX', {
+    pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  [10, 46, 20, 26].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:D1');
+  ws.getCell('A1').value = 'PPAP INDEX';
+  style(ws.getCell('A1'), { bold: true, size: 15, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 26;
+
+  const meta: Array<[string, string]> = [
+    ['Customer Name', sanitizeCustomerName(header.customerName)],
+    ['Supplier Name', settings?.supplier_name || 'WM Industries'],
+    ['Part Name', header.partName || ''],
+    ['Part No', header.partNo || ''],
+    ['Rev', header.drawingRev || '00'],
+    ['Rev. Date', header.revDate || header.inspectionDate || ''],
+  ];
+  meta.forEach(([k, v], i) => {
+    const r = 2 + i;
+    ws.getCell(r, 1).value = k;
+    ws.mergeCells(r, 2, r, 4);
+    ws.getCell(r, 2).value = v;
+    style(ws.getCell(r, 1), { bold: true, align: 'left', fill: 'FFF8FAFC' });
+    style(ws.getCell(r, 2), { bold: true, align: 'left' });
+    ws.getRow(r).height = 20;
+  });
+
+  ['Sr. No.', 'Requirements', `Submission Level - ${psw.submissionLevel}`, 'Applicable / Not Applicable'].forEach(
+    (h, i) => {
+      const c = ws.getCell(8, i + 1);
+      c.value = h;
+      style(c, { bold: true, fill: 'FFE2E8F0' });
+    }
+  );
+  ws.getRow(8).height = 22;
+
+  items.forEach((it, idx) => {
+    const r = 9 + idx;
+    ws.getCell(r, 1).value = it.srNo;
+    ws.getCell(r, 2).value = it.requirement;
+    ws.getCell(r, 3).value = it.level3Code;
+    ws.getCell(r, 4).value = it.applicable;
+    for (let c = 1; c <= 4; c++) {
+      style(ws.getCell(r, c), {
+        align: c === 2 ? 'left' : 'center',
+        fill: it.applicable === 'NA' ? 'FFF8FAFC' : undefined,
+      });
+    }
+    ws.getRow(r).height = 19;
+  });
+
+  const foot = 10 + items.length;
+  ws.mergeCells(foot, 1, foot, 2);
+  ws.getCell(foot, 1).value = `Prepared By: ${settings?.prepared_by || 'Mr. Rakesh'}`;
+  ws.mergeCells(foot, 3, foot, 4);
+  ws.getCell(foot, 3).value = `Approved By: ${settings?.approved_by || 'Mr. Vinayak Aute'}`;
+  style(ws.getCell(foot, 1), { bold: true, align: 'left', border: false });
+  style(ws.getCell(foot, 3), { bold: true, align: 'left', border: false });
+}
+
+export function addControlPlanSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  rows: ControlPlanRow[],
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('Control Plan', {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  [8, 24, 24, 24, 20, 8, 18, 11, 11, 12, 20, 14, 18, 28, 34].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:O1');
+  ws.getCell('A1').value = 'CONTROL PLAN (PRODUCTION)';
+  style(ws.getCell('A1'), { bold: true, size: 15, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  const meta = [
+    [`CONTROL PLAN NO.: WMI/CP/${header.partNo || 'DRAFT'}`, `KEY CONTACT: ${settings?.approved_by || 'Mr. Vinayak Aute'}`, `DATE (ORIG): ${header.inspectionDate || ''}`],
+    [`PART NUMBER / REV: ${header.partNo || ''} / ${header.drawingRev || '00'}`, `CORE TEAM: ${settings?.core_team || 'QA & Production Team'}`, `DRG REV DATE: ${header.revDate || ''}`],
+    [`PART DESCRIPTION: ${header.partName || ''}`, `CUSTOMER: ${sanitizeCustomerName(header.customerName)}`, `SUPPLIER: ${settings?.supplier_name || 'WM Industries'}`],
+  ];
+  meta.forEach(([m1, m2, m3], i) => {
+    const r = 3 + i;
+    ws.mergeCells(r, 1, r, 5);
+    ws.mergeCells(r, 6, r, 11);
+    ws.mergeCells(r, 12, r, 15);
+    ws.getCell(r, 1).value = m1;
+    ws.getCell(r, 6).value = m2;
+    ws.getCell(r, 12).value = m3;
+    [1, 6, 12].forEach((c) => style(ws.getCell(r, c), { bold: true, align: 'left', size: 9 }));
+    ws.getRow(r).height = 20;
+  });
+
+  const headers = [
+    'Op. No.',
+    'Process / Operation Description',
+    'Machine / Station Name',
+    'Product Characteristics',
+    'Specification / Tolerance',
+    'Special Char.',
+    'Tooling / Insert Name',
+    'Cutting Speed (RPM)',
+    'Feed (mm/rev)',
+    'Insert Change Freq',
+    'Evaluation Technique',
+    'Sample Size',
+    'Responsibility',
+    'Control Method',
+    'Reaction Plan (Action on Deviation)',
+  ];
+  headers.forEach((h, i) => {
+    const c = ws.getCell(7, i + 1);
+    c.value = h;
+    style(c, { bold: true, size: 9, fill: 'FFE2E8F0' });
+  });
+  ws.getRow(7).height = 28;
+
+  rows.forEach((row, idx) => {
+    const r = 8 + idx;
+    const vals = [
+      row.opNo,
+      row.processDesc,
+      row.machineStation,
+      row.balloonNo && row.balloonNo !== '-' && row.balloonNo !== 'All'
+        ? `[#${row.balloonNo}] ${row.productChar}`
+        : row.productChar,
+      row.specTolerance,
+      row.specialChar,
+      row.toolingInsert,
+      row.cuttingSpeedRpm,
+      row.feedMmRev,
+      row.insertChangeFreq,
+      row.evaluationTechnique,
+      row.sampleSize,
+      row.responsibility,
+      row.controlMethod,
+      row.reactionPlan,
+    ];
+    vals.forEach((v, i) => {
+      const c = ws.getCell(r, i + 1);
+      c.value = v;
+      style(c, {
+        align: i === 1 || i === 2 || i === 3 || i === 13 || i === 14 ? 'left' : 'center',
+        bold: i === 0 || i === 5,
+        size: 9,
+      });
+    });
+    ws.getRow(r).height = 24;
+  });
+}
+
+export function addPfmeaSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  rows: PfmeaRow[],
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('PFMEA', {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
+  });
+  [22, 28, 34, 6, 6, 24, 24, 24, 6, 26, 26, 6, 8, 22, 16].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:O1');
+  ws.getCell('A1').value = `POTENTIAL FAILURE MODE AND EFFECTS ANALYSIS (PROCESS FMEA) — WMI/PFMEA/${header.partNo || 'DRAFT'}`;
+  style(ws.getCell('A1'), { bold: true, size: 14, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  ws.mergeCells('A2:E2');
+  ws.getCell('A2').value = `Item: ${header.partName || ''} (${header.partNo || ''}) | Rev: ${header.drawingRev || '00'}`;
+  ws.mergeCells('F2:J2');
+  ws.getCell('F2').value = `Process Responsibility: ${settings?.approved_by || 'Mr. Vinayak Aute'} | Core Team: ${settings?.core_team || ''}`;
+  ws.mergeCells('K2:O2');
+  ws.getCell('K2').value = `Customer: ${sanitizeCustomerName(header.customerName)} | Note: RPN > 100 requires mandatory action.`;
+  [1, 6, 11].forEach((c) => style(ws.getCell(2, c), { bold: true, size: 9, align: 'left' }));
+  ws.getRow(2).height = 22;
+
+  const headers = [
+    'Op. No. / Process Step',
+    'Failure Mode',
+    'Effect of Failure (Next / Customer / End User)',
+    'CC',
+    'SEV',
+    'Cause: MAN',
+    'Cause: MACHINE',
+    'Cause: METHOD',
+    'OCC',
+    'Prevention Control',
+    'Detection Control',
+    'DET',
+    'RPN',
+    'Recommended Action(s)',
+    'Responsibility',
+  ];
+  headers.forEach((h, i) => {
+    const c = ws.getCell(4, i + 1);
+    c.value = h;
+    style(c, { bold: true, size: 9, fill: 'FFE2E8F0' });
+  });
+  ws.getRow(4).height = 28;
+
+  rows.forEach((row, idx) => {
+    const r = 5 + idx;
+    const rpn = row.sev * row.occ * row.det;
+    ws.getCell(r, 1).value = row.processStep;
+    ws.getCell(r, 2).value = row.failureMode;
+    ws.getCell(r, 3).value = `Next: ${row.effectNext}\nCustomer: ${row.effectCustomer}\nEnd User: ${row.effectEndUser}`;
+    ws.getCell(r, 4).value = row.cc;
+    ws.getCell(r, 5).value = row.sev;
+    ws.getCell(r, 6).value = row.causeMan;
+    ws.getCell(r, 7).value = row.causeMachine;
+    ws.getCell(r, 8).value = row.causeMethod;
+    ws.getCell(r, 9).value = row.occ;
+    ws.getCell(r, 10).value = row.preventionControl;
+    ws.getCell(r, 11).value = row.detectionControl;
+    ws.getCell(r, 12).value = row.det;
+    ws.getCell(r, 13).value = { formula: `E${r}*I${r}*L${r}`, result: rpn };
+    ws.getCell(r, 14).value = row.recommendedAction;
+    ws.getCell(r, 15).value = row.responsibility;
+
+    for (let c = 1; c <= 15; c++) {
+      style(ws.getCell(r, c), {
+        size: 9,
+        align: [4, 5, 9, 12, 13, 15].includes(c) ? 'center' : 'left',
+        bold: c === 1 || c === 4 || c === 13,
+        fill: c === 13 && rpn > 100 ? 'FFFEE2E2' : undefined,
+      });
+    }
+    ws.getRow(r).height = 46;
+  });
+}
+
+export function addSpcSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  spc: SpcConfig,
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('SPC', {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  [12, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 16, 14].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:M1');
+  ws.getCell('A1').value = 'STATISTICAL PROCESS CONTROL STUDY (50-PIECE CAPABILITY)';
+  style(ws.getCell('A1'), { bold: true, size: 14, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  ws.mergeCells('A2:D2');
+  ws.getCell('A2').value = `PART NAME: ${header.partName || ''}`;
+  ws.mergeCells('E2:I2');
+  ws.getCell('E2').value = `INSTRUMENT: ${spc.instrument} (LC: ${spc.leastCount})`;
+  ws.mergeCells('J2:M2');
+  ws.getCell('J2').value = `SUPPLIER: ${settings?.supplier_name || 'WM Industries'}`;
+
+  ws.mergeCells('A3:D3');
+  ws.getCell('A3').value = `PART NO: ${header.partNo || ''}`;
+  ws.mergeCells('E3:I3');
+  ws.getCell('E3').value = `CHARACTERISTIC: ${spc.characteristic}`;
+  ws.mergeCells('J3:M3');
+  ws.getCell('J3').value = `OPERATION: ${spc.operation} | DATE: ${header.inspectionDate || ''}`;
+  for (const r of [2, 3]) {
+    [1, 5, 10].forEach((c) => style(ws.getCell(r, c), { bold: true, size: 9, align: 'left' }));
+    ws.getRow(r).height = 20;
+  }
+
+  ws.getCell('A5').value = 'SNO.';
+  style(ws.getCell('A5'), { bold: true, fill: 'FFE2E8F0' });
+  for (let sg = 1; sg <= 10; sg++) {
+    const c = ws.getCell(5, sg + 1);
+    c.value = sg;
+    style(c, { bold: true, fill: 'FFE2E8F0' });
+  }
+  ws.getCell('L5').value = 'U.T.L.';
+  ws.getCell('M5').value = spc.utl ? Number(spc.utl) || spc.utl : '';
+  style(ws.getCell('L5'), { bold: true, fill: 'FFE2E8F0' });
+  style(ws.getCell('M5'), { bold: true });
+
+  ws.getCell('L6').value = 'L.T.L.';
+  ws.getCell('M6').value = spc.ltl ? Number(spc.ltl) || spc.ltl : '';
+  style(ws.getCell('L6'), { bold: true, fill: 'FFE2E8F0' });
+  style(ws.getCell('M6'), { bold: true });
+
+  // 5 rows x 10 subgroups (populated ONLY if QA entered readings; otherwise blank!)
+  for (let i = 0; i < 5; i++) {
+    const r = 6 + i;
+    ws.getCell(r, 1).value = i + 1;
+    style(ws.getCell(r, 1), { bold: true, fill: 'FFF8FAFC' });
+    for (let sg = 0; sg < 10; sg++) {
+      const idx = sg * 5 + i;
+      const cell = ws.getCell(r, sg + 2);
+      cell.value = idx < spc.readings.length ? spc.readings[idx] : '';
+      style(cell, { size: 9 });
+    }
+    ws.getRow(r).height = 19;
+  }
+
+  // Subgroup Range & Average rows (Rows 11-12)
+  ws.getCell('A11').value = 'RANGE (R)';
+  ws.getCell('A12').value = 'AVG (X-bar)';
+  style(ws.getCell('A11'), { bold: true, fill: 'FFF8FAFC', size: 9 });
+  style(ws.getCell('A12'), { bold: true, fill: 'FFF8FAFC', size: 9 });
+  for (let sg = 0; sg < 10; sg++) {
+    const colL = ws.getColumn(sg + 2).letter;
+    ws.getCell(11, sg + 2).value = {
+      formula: `IF(COUNT(${colL}6:${colL}10)>0,MAX(${colL}6:${colL}10)-MIN(${colL}6:${colL}10),"")`,
+    };
+    ws.getCell(12, sg + 2).value = {
+      formula: `IF(COUNT(${colL}6:${colL}10)>0,AVERAGE(${colL}6:${colL}10),"")`,
+    };
+    style(ws.getCell(11, sg + 2), { size: 9, fill: 'FFF8FAFC' });
+    style(ws.getCell(12, sg + 2), { size: 9, fill: 'FFF8FAFC' });
+  }
+
+  // Live Excel formulas for X-bar, R-bar, Control Limits (n=5: A2=0.577, D4=2.114, d2=2.326), Pp, Ppk, Cp, Cpk
+  const leftSummary: Array<[string, string]> = [
+    ['X-BAR (Grand Mean)', 'IF(COUNT(B6:K10)>0,AVERAGE(B6:K10),"")'],
+    ['R-BAR (Avg Range)', 'IF(COUNT(B11:K11)>0,AVERAGE(B11:K11),"")'],
+    ['UCL X-bar (A2=0.577)', 'IF(AND(ISNUMBER(C14),ISNUMBER(C15)),C14+0.577*C15,"")'],
+    ['LCL X-bar (A2=0.577)', 'IF(AND(ISNUMBER(C14),ISNUMBER(C15)),C14-0.577*C15,"")'],
+    ['UCL R-bar (D4=2.114)', 'IF(ISNUMBER(C15),2.114*C15,"")'],
+  ];
+  const rightSummary: Array<[string, string]> = [
+    ['Spec Width (S)', 'IF(AND(ISNUMBER(M5),ISNUMBER(M6)),M5-M6,"")'],
+    ['Std. Dev (s) / (R-bar/d2)', 'IF(COUNT(B6:K10)>1,STDEV.S(B6:K10),"")'],
+    ['Pp = S / 6s', 'IF(AND(ISNUMBER(G14),ISNUMBER(G15),G15>0),G14/(6*G15),"")'],
+    ['Ppk', 'IF(AND(ISNUMBER(C14),ISNUMBER(G15),G15>0,ISNUMBER(M5),ISNUMBER(M6)),MIN((M5-C14)/(3*G15),(C14-M6)/(3*G15)),"")'],
+    ['Cp / Cpk (within, d2=2.326)', 'IF(AND(ISNUMBER(C15),C15>0,ISNUMBER(M5),ISNUMBER(M6)),MIN((M5-C14)/(3*(C15/2.326)),(C14-M6)/(3*(C15/2.326))),"")'],
+  ];
+  for (let i = 0; i < leftSummary.length; i++) {
+    const r = 14 + i;
+    ws.mergeCells(r, 1, r, 2);
+    ws.getCell(r, 1).value = leftSummary[i][0];
+    ws.getCell(r, 3).value = { formula: leftSummary[i][1] };
+    style(ws.getCell(r, 1), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 3), { bold: true, size: 9 });
+
+    ws.mergeCells(r, 5, r, 6);
+    ws.getCell(r, 5).value = rightSummary[i][0];
+    ws.getCell(r, 7).value = { formula: rightSummary[i][1] };
+    style(ws.getCell(r, 5), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 7), { bold: true, size: 9 });
+    ws.getRow(r).height = 20;
+  }
+}
+
+export function addMsaSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  msa: MsaStudyConfig
+) {
+  const ws = wb.addWorksheet(msa.title, {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  [14, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 12].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:M1');
+  ws.getCell('A1').value = `GAGE REPEATABILITY AND REPRODUCIBILITY (MSA — ${msa.title})`;
+  style(ws.getCell('A1'), { bold: true, size: 13, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  const meta = [
+    [`Part No: ${header.partNo || ''}`, `Gauge Name: ${msa.gaugeName}`, `Appraiser A: ${msa.appraiserA}`],
+    [`Part Name: ${header.partName || ''}`, `Gauge ID: ${msa.gaugeNumber} (${msa.rangeSpec})`, `Appraiser B: ${msa.appraiserB}`],
+    [`Characteristic: ${msa.characteristic}`, `Upper: ${msa.upperSpec || '-'} | Lower: ${msa.lowerSpec || '-'}`, `Appraiser C: ${msa.appraiserC}`],
+  ];
+  meta.forEach(([a, b, c], i) => {
+    const r = 2 + i;
+    ws.mergeCells(r, 1, r, 4);
+    ws.mergeCells(r, 5, r, 9);
+    ws.mergeCells(r, 10, r, 13);
+    ws.getCell(r, 1).value = a;
+    ws.getCell(r, 5).value = b;
+    ws.getCell(r, 10).value = c;
+    [1, 5, 10].forEach((col) => style(ws.getCell(r, col), { bold: true, size: 9, align: 'left' }));
+    ws.getRow(r).height = 19;
+  });
+
+  ws.getCell('A6').value = 'APPRAISER';
+  ws.getCell('B6').value = 'TRIAL';
+  for (let p = 1; p <= 10; p++) ws.getCell(6, p + 2).value = `P${p}`;
+  ws.getCell('M6').value = 'AVERAGE';
+  for (let c = 1; c <= 13; c++) style(ws.getCell(6, c), { bold: true, size: 9, fill: 'FFE2E8F0' });
+
+  let cur = 7;
+  const appLabels = ['A', 'B', 'C'] as const;
+  for (let aIdx = 0; aIdx < appLabels.length; aIdx++) {
+    const app = appLabels[aIdx];
+    const startR = cur;
+    for (let t = 1; t <= 3; t++) {
+      ws.getCell(cur, 1).value = t === 1 ? `Appraiser ${app}` : '';
+      ws.getCell(cur, 2).value = t;
+      for (let p = 1; p <= 10; p++) {
+        const flatIdx = aIdx * 30 + (t - 1) * 10 + (p - 1);
+        const val = msa.readings && flatIdx < msa.readings.length ? msa.readings[flatIdx] : undefined;
+        ws.getCell(cur, p + 2).value = val !== undefined && Number.isFinite(val) ? val : '';
+        style(ws.getCell(cur, p + 2), { size: 9 });
+      }
+      ws.getCell(cur, 13).value = { formula: `IF(COUNT(C${cur}:L${cur})>0,AVERAGE(C${cur}:L${cur}),"")` };
+      style(ws.getCell(cur, 1), { bold: true, size: 9 });
+      style(ws.getCell(cur, 2), { size: 9 });
+      style(ws.getCell(cur, 13), { bold: true, size: 9, fill: 'FFF8FAFC' });
+      cur++;
+    }
+    // Range row
+    ws.getCell(cur, 1).value = `Range R${app}`;
+    ws.getCell(cur, 2).value = '';
+    for (let p = 1; p <= 10; p++) {
+      const colL = ws.getColumn(p + 2).letter;
+      ws.getCell(cur, p + 2).value = {
+        formula: `IF(COUNT(${colL}${startR}:${colL}${startR + 2})>0,MAX(${colL}${startR}:${colL}${startR + 2})-MIN(${colL}${startR}:${colL}${startR + 2}),"")`,
+      };
+      style(ws.getCell(cur, p + 2), { size: 9, fill: 'FFF8FAFC' });
+    }
+    ws.getCell(cur, 13).value = { formula: `IF(COUNT(C${cur}:L${cur})>0,AVERAGE(C${cur}:L${cur}),"")` };
+    style(ws.getCell(cur, 1), { bold: true, size: 9, fill: 'FFF8FAFC' });
+    style(ws.getCell(cur, 2), { fill: 'FFF8FAFC' });
+    style(ws.getCell(cur, 13), { bold: true, size: 9, fill: 'FFE2E8F0' });
+    cur++;
+  }
+
+  // Numeric Upper/Lower Spec cells & Part Averages (Row 19) for live AIAG 4th Ed. Gage R&R formulas
+  const partAvgRow = cur; // Row 19
+  ws.getCell(partAvgRow, 1).value = 'Part Avg (Xp)';
+  style(ws.getCell(partAvgRow, 1), { bold: true, size: 9, fill: 'FFF8FAFC' });
+  style(ws.getCell(partAvgRow, 2), { fill: 'FFF8FAFC' });
+  for (let p = 1; p <= 10; p++) {
+    const colL = ws.getColumn(p + 2).letter;
+    ws.getCell(partAvgRow, p + 2).value = {
+      formula: `IF(COUNT(${colL}7:${colL}9,${colL}11:${colL}13,${colL}15:${colL}17)>0,AVERAGE(${colL}7:${colL}9,${colL}11:${colL}13,${colL}15:${colL}17),"")`,
+    };
+    style(ws.getCell(partAvgRow, p + 2), { size: 9, fill: 'FFF8FAFC' });
+  }
+  ws.getCell(partAvgRow, 13).value = {
+    formula: `IF(COUNT(C${partAvgRow}:L${partAvgRow})>0,MAX(C${partAvgRow}:L${partAvgRow})-MIN(C${partAvgRow}:L${partAvgRow}),"")`,
+  };
+  style(ws.getCell(partAvgRow, 13), { bold: true, size: 9, fill: 'FFE2E8F0' });
+
+  // AIAG 4th Ed. Gage R&R Formula Summary (K1=0.5908 for 3 trials, K2=0.5231 for 3 appraisers, K3=0.3146 for 10 parts)
+  const rBase = partAvgRow + 2; // Row 21
+  ws.getCell(rBase, 1).value = 'Upper Spec';
+  ws.getCell(rBase, 2).value = msa.upperSpec ? Number(msa.upperSpec) || '' : '';
+  ws.getCell(rBase, 3).value = 'Lower Spec';
+  ws.getCell(rBase, 4).value = msa.lowerSpec ? Number(msa.lowerSpec) || '' : '';
+  ws.getCell(rBase, 5).value = 'Tol = (U-L)/6';
+  ws.getCell(rBase, 6).value = { formula: `IF(AND(ISNUMBER(B${rBase}),ISNUMBER(D${rBase})),(B${rBase}-D${rBase})/6,"")` };
+  for (let c = 1; c <= 6; c++) style(ws.getCell(rBase, c), { bold: c % 2 === 1, size: 9, fill: c % 2 === 1 ? 'FFF8FAFC' : undefined });
+
+  const grrRows: Array<[string, string, string, string]> = [
+    ['R-bar-bar', 'IF(COUNT(M10,M14,M18)>0,AVERAGE(M10,M14,M18),"")', 'EV = R-bar-bar * 0.5908', `IF(ISNUMBER(C${rBase + 1}),C${rBase + 1}*0.5908,"")`],
+    ['X-diff (Appraisers)', 'IF(COUNT(M7:M9,M11:M13,M15:M17)>0,MAX(AVERAGE(M7:M9),AVERAGE(M11:M13),AVERAGE(M15:M17))-MIN(AVERAGE(M7:M9),AVERAGE(M11:M13),AVERAGE(M15:M17)),"")', 'AV', `IF(AND(ISNUMBER(C${rBase + 2}),ISNUMBER(G${rBase + 1})),SQRT(MAX(0,(C${rBase + 2}*0.5231)^2-(G${rBase + 1}^2/30))),"")`],
+    ['GRR = SQRT(EV²+AV²)', `IF(AND(ISNUMBER(G${rBase + 1}),ISNUMBER(G${rBase + 2})),SQRT(G${rBase + 1}^2+G${rBase + 2}^2),"")`, 'PV = Rp * 0.3146', `IF(ISNUMBER(M${partAvgRow}),M${partAvgRow}*0.3146,"")`],
+    ['%GRR = 100*(GRR/Tol)', `IF(AND(ISNUMBER(C${rBase + 3}),ISNUMBER(F${rBase}),F${rBase}>0),100*(C${rBase + 3}/F${rBase}),"")`, 'ndc = 1.41*(PV/GRR)', `IF(AND(ISNUMBER(G${rBase + 3}),ISNUMBER(C${rBase + 3}),C${rBase + 3}>0),INT(1.41*(G${rBase + 3}/C${rBase + 3})),"")`],
+    ['Acceptance Status', `IF(NOT(ISNUMBER(C${rBase + 4})),"Pending Readings",IF(C${rBase + 4}<10,"ACCEPTABLE (<10%)",IF(C${rBase + 4}<=30,"MARGINAL (10-30%)","UNACCEPTABLE (>30%)")))`, '', ''],
+  ];
+
+  grrRows.forEach(([l1, f1, l2, f2], i) => {
+    const r = rBase + 1 + i;
+    ws.mergeCells(r, 1, r, 2);
+    ws.getCell(r, 1).value = l1;
+    ws.getCell(r, 3).value = f1 ? { formula: f1 } : '';
+    style(ws.getCell(r, 1), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 3), { bold: true, size: 9 });
+    if (l2) {
+      ws.mergeCells(r, 5, r, 6);
+      ws.getCell(r, 5).value = l2;
+      ws.getCell(r, 7).value = f2 ? { formula: f2 } : '';
+      style(ws.getCell(r, 5), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+      style(ws.getCell(r, 7), { bold: true, size: 9 });
+    }
+    ws.getRow(r).height = 20;
+  });
+}
+
+export function addQualifiedLabSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('Qualified Lab Documents');
+  [10, 38, 48, 20].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+  ws.mergeCells('A1:D1');
+  ws.getCell('A1').value = 'Qualified Laboratory Documents';
+  style(ws.getCell('A1'), { bold: true, size: 14, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  ws.getCell('A2').value = 'Supplier Name';
+  ws.mergeCells('B2:D2');
+  ws.getCell('B2').value = settings?.supplier_name || 'WM Industries';
+  ws.getCell('A3').value = 'Customer Name';
+  ws.mergeCells('B3:D3');
+  ws.getCell('B3').value = sanitizeCustomerName(header.customerName);
+  [2, 3].forEach((r) => {
+    style(ws.getCell(r, 1), { bold: true, align: 'left' });
+    style(ws.getCell(r, 2), { align: 'left' });
+  });
+
+  ['SR NO', 'NAME OF LABORATORY', 'SCOPE', 'NABL Accreditation'].forEach((h, i) => {
+    style(ws.getCell(4, i + 1), { bold: true, fill: 'FFE2E8F0' });
+    ws.getCell(4, i + 1).value = h;
+  });
+
+  ws.getCell('A5').value = 1;
+  ws.getCell('B5').value = settings?.lab_name || 'NEW SANGAMESH INSTRUMENT PVT LTD';
+  ws.getCell('C5').value = settings?.lab_scope || 'Certificate No-CC-4158 | Issue-24.12.2024 | Valid until 22.12.2028';
+  ws.getCell('D5').value = settings?.lab_nabl !== false ? 'YES' : 'NO';
+  for (let c = 1; c <= 4; c++) style(ws.getCell(5, c), { align: c === 2 || c === 3 ? 'left' : 'center' });
+  ws.getRow(5).height = 36;
+}
+
+export function addPackagingSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  pkg: PackagingConfig
+) {
+  const ws = wb.addWorksheet('Packaging');
+  [6, 10, 38, 14, 14].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('B2:E2');
+  ws.getCell('B2').value = sanitizeCustomerName(header.customerName);
+  style(ws.getCell('B2'), { bold: true, size: 13, fill: 'FFE2E8F0' });
+  ws.mergeCells('B3:E3');
+  ws.getCell('B3').value = 'Packing Standard and Specifications';
+  style(ws.getCell('B3'), { bold: true, size: 12, fill: 'FFF8FAFC' });
+  ws.mergeCells('B4:E4');
+  ws.getCell('B4').value = `Part No: ${header.partNo || ''} | Part Name: ${header.partName || ''}`;
+  style(ws.getCell('B4'), { bold: true, align: 'left' });
+
+  ['Sl. No.', 'Packing Method', 'Yes', 'No'].forEach((h, i) => {
+    ws.getCell(6, 2 + i).value = h;
+    style(ws.getCell(6, 2 + i), { bold: true, fill: 'FFE2E8F0' });
+  });
+
+  const methods: Array<[number, string, boolean]> = [
+    [1, 'Plastic Tray', pkg.plasticTray],
+    [2, 'Wooden Box', pkg.woodenBox],
+    [3, 'Carton Box', pkg.cartonBox],
+    [4, 'Plastic Cover', pkg.plasticCover],
+    [5, 'Protection Cap', pkg.protectionCap],
+  ];
+  methods.forEach(([no, label, yes], i) => {
+    const r = 7 + i;
+    ws.getCell(r, 2).value = no;
+    ws.getCell(r, 3).value = label;
+    ws.getCell(r, 4).value = yes ? 'Yes' : '';
+    ws.getCell(r, 5).value = yes ? '' : 'No';
+    for (let c = 2; c <= 5; c++) style(ws.getCell(r, c), { align: c === 3 ? 'left' : 'center' });
+  });
+
+  ws.mergeCells('B13:C13');
+  ws.getCell('B13').value = 'Minimum No. of Components in a Tray/Box =';
+  ws.mergeCells('D13:E13');
+  ws.getCell('D13').value = `${pkg.piecesPerBox} Pieces`;
+  style(ws.getCell('B13'), { bold: true, align: 'left' });
+  style(ws.getCell('D13'), { bold: true });
+
+  ws.mergeCells('B15:E15');
+  ws.getCell('B15').value = `Container along with Separator / Tray: ${pkg.containerClosed ? 'Closed (Yes)' : 'Open (Yes)'}`;
+  style(ws.getCell('B15'), { bold: true, align: 'left', fill: 'FFF8FAFC' });
+
+  [pkg.rustOilNote, pkg.threadProtectionNote, pkg.separatorNote].forEach((note, i) => {
+    const r = 17 + i;
+    ws.mergeCells(r, 2, r, 5);
+    ws.getCell(r, 2).value = note;
+    style(ws.getCell(r, 2), { align: 'left', border: false });
+    ws.getRow(r).height = 24;
+  });
+}
+
+export function addPswSheet(
+  wb: ExcelJS.Workbook,
+  header: DrawingHeader,
+  psw: PswConfig,
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet('PSW', {
+    pageSetup: { paperSize: 9, orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  [24, 24, 24, 24].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:D1');
+  ws.getCell('A1').value = 'PART SUBMISSION WARRANT (PSW)';
+  style(ws.getCell('A1'), { bold: true, size: 15, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 28;
+
+  const rows: Array<[string, string, string, string]> = [
+    ['Part Name', header.partName || '', 'Cust. Part Number', header.partNo || ''],
+    ['Shown on Drawing No.', header.partNo || '', 'Model / Cast Part No.', header.modelNo || ''],
+    ['Engineering Change Level', header.drawingRev || '00', 'Drawing Rev Date', header.revDate || header.inspectionDate || ''],
+    ['Weight (kg)', header.weightKg ? `${header.weightKg} kg` : '-', 'Purchase Order No.', psw.purchaseOrderNo || 'NA'],
+    ['Checking Aid No.', psw.checkingAidNo, 'Checking Aid Rev', psw.checkingAidRev],
+    ['Organization Name', settings?.supplier_name || 'WM Industries', 'Customer Name', sanitizeCustomerName(header.customerName)],
+    ['Supplier Address', settings?.supplier_address || 'Talwade, Pune-411062', 'Customer Address', settings?.customer_address || 'Chennai-603004, India'],
+    ['Reason for Submission', psw.reasonForSubmission, 'Requested Submission Level', `Level ${psw.submissionLevel}`],
+    ['Production Process', psw.productionProcess, 'Application', psw.application],
+    ['Production Rate', `${psw.productionRateQty} pcs / ${psw.productionRateHours} hours`, 'Submission Date', header.inspectionDate || ''],
+  ];
+
+  rows.forEach(([k1, v1, k2, v2], i) => {
+    const r = 3 + i;
+    ws.getCell(r, 1).value = k1;
+    ws.getCell(r, 2).value = v1;
+    ws.getCell(r, 3).value = k2;
+    ws.getCell(r, 4).value = v2;
+    style(ws.getCell(r, 1), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 2), { align: 'left', size: 9 });
+    style(ws.getCell(r, 3), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 4), { align: 'left', size: 9 });
+    ws.getRow(r).height = 24;
+  });
+
+  ws.mergeCells('A14:D15');
+  ws.getCell('A14').value =
+    `DECLARATION: I affirm that the samples represented by this warrant are representative of our parts made by a process that meets all Production Part Approval Process (PPAP) 4th Edition Requirements at the production rate of ${psw.productionRateQty} / ${psw.productionRateHours} hours.`;
+  style(ws.getCell('A14'), { align: 'left', size: 9 });
+
+  ws.getCell('A17').value = 'Authorized Print Name';
+  ws.getCell('B17').value = settings?.approved_by || 'Mr. Vinayak Aute';
+  ws.getCell('C17').value = 'Title / Phone';
+  ws.getCell('D17').value = `${settings?.approver_title || 'Plant Head'} (${settings?.approver_phone || '+919028056758'})`;
+  for (let c = 1; c <= 4; c++) {
+    style(ws.getCell(17, c), { bold: c === 1 || c === 3, align: 'left', fill: c === 1 || c === 3 ? 'FFF8FAFC' : undefined });
+  }
+  ws.getRow(17).height = 22;
+
+  ws.mergeCells('A19:B19');
+  ws.getCell('A19').value = 'Organization Authorized Signature: ______________________';
+  ws.mergeCells('C19:D19');
+  ws.getCell('C19').value = 'Customer Signature: ______________________';
+  style(ws.getCell('A19'), { bold: true, align: 'left', border: false });
+  style(ws.getCell('C19'), { bold: true, align: 'left', border: false });
+}
