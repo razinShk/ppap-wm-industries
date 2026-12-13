@@ -302,6 +302,41 @@ export function generatePfmeaFromKnowledgeBase(
   });
 }
 
+function getOperationReactionPlan(step: ProcessFlowStep): string {
+  const opLow = `${step.operation || ''} ${step.machine || ''}`.toLowerCase();
+  if (opLow.includes('incoming') || opLow.includes('inward')) {
+    return 'Hold lot, inform QA Head, and issue Supplier NC Log';
+  }
+  if (opLow.includes('induction') || opLow.includes('heat treat') || opLow.includes('harden')) {
+    return 'Quarantine lot, verify coil power/quench settings, and re-test hardness & etch';
+  }
+  if (opLow.includes('grind')) {
+    return 'Dress grinding wheel, adjust feed offset, and re-verify 100% since last good check';
+  }
+  if (opLow.includes('od thread') || opLow.includes('threading')) {
+    return 'Replace threading insert, verify pitch with Thread Ring Gauge, and check last 5 parts';
+  }
+  if (opLow.includes('hmc') || opLow.includes('cross bore') || opLow.includes('total length') || opLow.includes('milling')) {
+    return 'Check fixture locator, adjust tool offset / replace insert, and re-verify';
+  }
+  if (opLow.includes('drill') || opLow.includes('tap')) {
+    return 'Replace worn drill/tap and re-check previous 5 parts';
+  }
+  if (opLow.includes('turning') || opLow.includes('facing') || opLow.includes('boring')) {
+    return 'Halt machine setup, adjust parameters, and re-approve setup';
+  }
+  if (opLow.includes('marking') || opLow.includes('etch')) {
+    return 'Segregate and re-mark; inform QA Head';
+  }
+  if (opLow.includes('final') || opLow.includes('pdi') || opLow.includes('audit')) {
+    return 'Hold shipment lot, route to Material Review Board (MRB) for 100% check';
+  }
+  if (opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack')) {
+    return 'Clean, re-oil, repack, and inform QA Head';
+  }
+  return 'Halt machine setup, adjust parameters, and re-approve setup';
+}
+
 /**
  * Deterministically cascades a complete WM Industries Control Plan from Process Flow + Mapped Balloons + Tooling Library.
  */
@@ -318,6 +353,7 @@ export function generateControlPlanFromKnowledgeBase(
     const opDesc = (step.operation || '').replace(/\bfinesh\b/gi, 'Finish');
     const opLow = opDesc.toLowerCase();
     const machineStation = normalizeMachineForStep(step);
+    const opReactionPlan = getOperationReactionPlan(step);
     const stepBalloons = numbered.filter((b) => String(b.operationNo) === opStr);
     const isIncoming = opLow.includes('incoming') || opLow.includes('inward');
 
@@ -353,9 +389,7 @@ export function generateControlPlanFromKnowledgeBase(
             : isTightOrCtq
               ? 'First-Piece Setup Inspection Report / Stagewise Inspection Report'
               : tool?.controlMethod || 'First-Piece Setup Inspection Report',
-          reactionPlan: isIncoming
-            ? 'Hold lot, inform QA Head, and issue Supplier NC Log'
-            : tool?.reactionPlan || 'Halt machine setup, adjust parameters, and re-approve setup',
+          reactionPlan: opReactionPlan,
         });
       }
     }

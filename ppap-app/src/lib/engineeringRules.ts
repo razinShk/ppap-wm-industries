@@ -503,6 +503,10 @@ export function recommendGageAndLC(
     if (tolSpan !== null && tolSpan <= 0.15) {
       return { measuringMethod: 'Bore Gauge', leastCount: 'LC: 0.001' };
     }
+    // Standard non-precision drilled holes (6 < Ø <= 16 mm, loose/general tol) use Vernier Caliper
+    if (nomNum !== null && nomNum <= 16) {
+      return { measuringMethod: 'Vernier Caliper', leastCount: 'LC: 0.01' };
+    }
     return { measuringMethod: 'Bore Gauge', leastCount: 'LC: 0.01' };
   }
 
@@ -604,7 +608,20 @@ export function filterAndDeduplicateDimensions(
   const merged: RawVisionDimension[] = [];
   const seenSurfaceFinish = new Set<string>();
 
-  for (const cand of valid) {
+  for (const rawCand of valid) {
+    // Dynamic No-Ø Diameter Guard: if AI labeled a dimension without Ø/DIA/HOLE/BORE as Diameter (e.g. "(260)"),
+    // reclassify it to Length so linear dimensions never appear as Outer/Inner Diameter on any drawing.
+    const rawCheck = `${rawCand.rawText || ''} ${rawCand.nominal || ''}`;
+    const isMarkedDia =
+      rawCand.featureType === 'outer_diameter' ||
+      rawCand.featureType === 'inner_diameter' ||
+      /diameter/i.test(rawCand.parameter || '');
+    const hasDiaSymbol = /[ØøΦφ]|\b(dia|hole|bore)\b/i.test(rawCheck);
+    const cand: RawVisionDimension =
+      isMarkedDia && !hasDiaSymbol
+        ? { ...rawCand, featureType: 'length', parameter: 'Length' }
+        : rawCand;
+
     const [cy1, cx1, cy2, cx2] = cand.bbox;
     const ccx = (cx1 + cx2) / 2;
     const ccy = (cy1 + cy2) / 2;
