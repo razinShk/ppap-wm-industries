@@ -583,36 +583,40 @@ export default function App() {
     setApplyGeneralTol(checked);
     const genDist = header.generalTolDistance ?? null;
     const genAng = header.generalTolAngle ?? null;
-    setBalloons((prev) =>
-      prev.map((b) => {
-        if (b.isVisual || b.isReference || b.tolerance.trim() !== '') return b;
-        if (['gdt', 'thread', 'surface_finish', 'process', 'chamfer', 'radius'].includes(b.featureType)) {
-          return b;
-        }
-        const parsed = parseToleranceAndLimits(
-          {
-            parameter: b.parameter,
-            rawText: b.rawText || b.specification,
-            nominal: b.nominal,
-            tolerance: b.tolerance,
-            featureType: b.featureType,
-            ctq: b.ctq,
-            isReference: b.isReference,
-            isTyp: b.isTyp,
-            bbox: b.bbox || [0, 0, 0, 0],
-          },
-          genDist,
-          genAng,
-          checked
-        );
-        return {
-          ...b,
-          specification: parsed.specification,
-          minVal: parsed.minVal,
-          maxVal: parsed.maxVal,
-        };
-      })
-    );
+    const nextBalloons = balloons.map((b) => {
+      if (b.isVisual || b.tolerance.trim() !== '') return b;
+      if (['gdt', 'thread', 'surface_finish', 'process', 'chamfer', 'radius'].includes(b.featureType)) {
+        return b;
+      }
+      const parsed = parseToleranceAndLimits(
+        {
+          parameter: b.parameter,
+          rawText: b.rawText || b.specification,
+          nominal: b.nominal,
+          tolerance: b.tolerance,
+          featureType: b.featureType,
+          ctq: b.ctq,
+          isReference: b.isReference,
+          isTyp: b.isTyp,
+          bbox: b.bbox || [0, 0, 0, 0],
+        },
+        genDist,
+        genAng,
+        checked
+      );
+      return {
+        ...b,
+        specification: parsed.specification,
+        minVal: parsed.minVal,
+        maxVal: parsed.maxVal,
+      };
+    });
+    setBalloons(nextBalloons);
+    if (processSteps.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
   }
 
   function handleAddTableRow(isVisual: boolean) {
@@ -731,13 +735,44 @@ export default function App() {
       const nextParam = m?.refinedParameter?.trim() || b.parameter;
       const nextIsRef = typeof m?.isAsForged === 'boolean' ? m.isAsForged : b.isReference;
 
+      // Dynamically sync general-tolerance specification & Min/Max whenever Vision flips isReference
+      // (e.g. machined parenthesized "(260)" -> isReference=false gets ±genTol; raw forging "163" -> isReference=true strips ±genTol)
+      let nextSpec = b.specification;
+      let nextMin = b.minVal;
+      let nextMax = b.maxVal;
+      if (
+        (nextIsRef !== b.isReference || nextFeatureType !== b.featureType) &&
+        b.tolerance.trim() === '' &&
+        !['gdt', 'thread', 'surface_finish', 'process', 'chamfer', 'radius'].includes(nextFeatureType)
+      ) {
+        const reparsed = parseToleranceAndLimits(
+          {
+            parameter: nextParam,
+            rawText: b.rawText || b.specification,
+            nominal: b.nominal,
+            tolerance: b.tolerance,
+            featureType: nextFeatureType,
+            ctq: b.ctq,
+            isReference: nextIsRef,
+            isTyp: b.isTyp,
+            bbox: b.bbox || [0, 0, 0, 0],
+          },
+          header.generalTolDistance ?? null,
+          header.generalTolAngle ?? null,
+          applyGeneralTol
+        );
+        nextSpec = reparsed.specification;
+        nextMin = reparsed.minVal;
+        nextMax = reparsed.maxVal;
+      }
+
       // Re-evaluate Measuring Method & LC whenever Vision upgraded generic "Length" -> "Center Distance" or "Depth"
       let nextMethod = b.measuringMethod;
       let nextLc = b.leastCount;
-      if (nextFeatureType !== b.featureType || nextParam !== b.parameter) {
-        const nomNum = parseFloat((b.nominal || b.specification || '').replace(/[^\d.-]/g, ''));
-        const minN = parseFloat(b.minVal);
-        const maxN = parseFloat(b.maxVal);
+      if (nextFeatureType !== b.featureType || nextParam !== b.parameter || nextMin !== b.minVal) {
+        const nomNum = parseFloat((b.nominal || nextSpec || '').replace(/[^\d.-]/g, ''));
+        const minN = parseFloat(nextMin);
+        const maxN = parseFloat(nextMax);
         const span = Number.isFinite(minN) && Number.isFinite(maxN) ? Math.abs(maxN - minN) : null;
         const threadType = b.measuringMethod.toLowerCase().includes('ring')
           ? 'external'
@@ -748,7 +783,7 @@ export default function App() {
           nextFeatureType,
           span,
           nextParam,
-          b.rawText || b.specification,
+          b.rawText || nextSpec,
           Number.isFinite(nomNum) ? nomNum : null,
           threadType
         );
@@ -767,6 +802,9 @@ export default function App() {
         operationNo: opNo,
         operationName: opName,
         parameter: nextParam,
+        specification: nextSpec,
+        minVal: nextMin,
+        maxVal: nextMax,
         featureType: nextFeatureType,
         isReference: nextIsRef,
         measuringMethod: nextMethod,

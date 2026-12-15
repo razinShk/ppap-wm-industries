@@ -129,14 +129,25 @@ function matchToolingLibrary(
     );
   }
 
-  // 2. Internal thread / small drilled holes (<= Ø16mm) / tap drill depth
+  // 2. Internal thread / small drilled holes (<= Ø16mm) — exclude depth/length/CD features like "Drill Depth 13"!
   const isSmallDrillHole =
-    (fType === 'inner_diameter' || paramLow.includes('drill')) &&
+    (fType === 'inner_diameter' || fType === 'bore') &&
     Number.isFinite(nomVal) &&
     nomVal <= 16;
-  const isSmallDrillDepth = fType === 'depth' && Number.isFinite(nomVal) && nomVal <= 25;
+  const isSmallDrillDepth = fType === 'depth' && Number.isFinite(nomVal) && nomVal <= 30;
 
-  if (fType === 'thread' || isSmallDrillHole || (opLow.includes('drill') && !opLow.includes('cross bore'))) {
+  if (isSmallDrillDepth) {
+    return {
+      toolingInsert: 'Standard Tooling',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Adjust Z-axis depth offset and verify first piece',
+    };
+  }
+
+  if (fType === 'thread' || isSmallDrillHole || (opLow.includes('drill') && !opLow.includes('cross bore') && fType !== 'center_distance' && fType !== 'length')) {
     const hit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('drill')));
     if (fType === 'thread') {
       return {
@@ -228,7 +239,8 @@ function matchToolingLibrary(
         reactionPlan: 'Halt machine setup, adjust Z-offset, and re-approve setup',
       };
     }
-    if (fType === 'inner_diameter' || fType === 'bore' || paramLow.includes('id') || specLow.includes('197')) {
+    // Use word-boundary /\b(id|bore)\b/ so words like "One Side Face" or "Groove Width" don't false-match "id"!
+    if (fType === 'inner_diameter' || fType === 'bore' || /\b(id|bore|c-bore|counterbore)\b/i.test(paramLow)) {
       return (
         fromLib(library.find((t) => t.tooling_insert.includes('TNMG'))) || {
           toolingInsert: 'TNMG 0.4',
@@ -427,8 +439,9 @@ function formatControlPlanSpec(b: BalloonItem, generalTolDistance?: number | nul
   if (/[±/]|\+\/-|[A-Za-z]\d{1,2}\b/.test(spec)) {
     return spec;
   }
-  const genTol = generalTolDistance ?? 0.25;
-  if (genTol && Number.isFinite(genTol)) {
+  // Only append title-block general tolerance if explicitly present on the drawing header (never invent 0.25)
+  const genTol = generalTolDistance;
+  if (genTol != null && Number.isFinite(genTol) && genTol > 0) {
     return `${spec} ±${genTol}`;
   }
   return spec;
