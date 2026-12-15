@@ -338,15 +338,116 @@ function getOperationReactionPlan(step: ProcessFlowStep): string {
 }
 
 /**
+ * Deterministic PFD anchor matcher: if a unique numeric nominal or standard token (e.g. "106.80", "98.20",
+ * "135.30", "290.0", "DIN 332") is explicitly written inside a single PFD step's productChars, lock it to that step.
+ */
+export function deterministicPfdAnchors(
+  steps: ProcessFlowStep[],
+  balloons: BalloonItem[]
+): Map<string, { operationNo: string; operationName: string }> {
+  const anchors = new Map<string, { operationNo: string; operationName: string }>();
+  const mfgSteps = steps.filter((s) => {
+    const op = s.operation.toLowerCase();
+    return (
+      !op.includes('marking') &&
+      !op.includes('final') &&
+      !op.includes('pdi') &&
+      !op.includes('storage') &&
+      !op.includes('store')
+    );
+  });
+
+  for (const b of balloons) {
+    if (b.isVisual) continue;
+    const rawNom = (b.nominal || b.specification || '').trim();
+    if (/din\s*332|centre\s*a4|center\s*a4/i.test(`${b.specification} ${b.rawText || ''}`)) {
+      const centerStep = mfgSteps.find((s) =>
+        /cent(re|er)/i.test(`${s.operation} ${s.productChars}`)
+      );
+      if (centerStep) {
+        anchors.set(String(b.balloonNo), {
+          operationNo: String(centerStep.step),
+          operationName: centerStep.operation,
+        });
+        continue;
+      }
+    }
+
+    const numMatch = rawNom.replace(/[ØøR]/gi, '').match(/^\d+(?:\.\d+)?/);
+    if (!numMatch) continue;
+    const val = parseFloat(numMatch[0]);
+    if (!Number.isFinite(val) || val < 6) continue; // skip tiny integers like 1, 2, 3 that collide with tolerances
+
+    // Find PFD steps whose productChars explicitly mention this exact numeric value
+    const hits = mfgSteps.filter((s) => {
+      const nums = (s.productChars.match(/\d+(?:\.\d+)?/g) || []).map((x) => parseFloat(x));
+      return nums.some((n) => Math.abs(n - val) < 1e-4);
+    });
+    if (hits.length === 1) {
+      anchors.set(String(b.balloonNo), {
+        operationNo: String(hits[0].step),
+        operationName: hits[0].operation,
+      });
+    }
+  }
+  return anchors;
+}
+
+/**
+ * Validates that an existing Control Plan's operations match the active PFD 1-to-1.
+ * Prevents stale Control Plan rows from a previous part or previous PFD from ever leaking into exports.
+ */
+export function isControlPlanSyncedWithPfd(
+  rows: ControlPlanRow[],
+  steps: ProcessFlowStep[]
+): boolean {
+  if (steps.length === 0) return rows.length === 0;
+  if (rows.length === 0) return false;
+  const expectedOps = steps.map((s) => `${s.step}||${s.operation.replace(/\bfinesh\b/gi, 'Finish').trim().toLowerCase()}`);
+  const actualSet = new Set(
+    rows.map((r) => `${r.opNo}||${(r.processDesc || '').replace(/\bfinesh\b/gi, 'Finish').trim().toLowerCase()}`)
+  );
+  if (actualSet.size !== expectedOps.length) return false;
+  return expectedOps.every((k) => actualSet.has(k));
+}
+
+function formatControlPlanSpec(b: BalloonItem, generalTolDistance?: number | null): string {
+  const spec = (b.specification || '').trim();
+  if (!spec) return '-';
+  // Never invent tolerances on reference/as-forged dims, threads, GD&T, radii, chamfers, surface finish, or process specs
+  if (
+    b.isReference ||
+    ['thread', 'gdt', 'radius', 'chamfer', 'surface_finish', 'process', 'angle', 'visual', 'other'].includes(
+      b.featureType
+    )
+  ) {
+    return spec;
+  }
+  // If spec already contains +/-, ±, /, or fit code, keep as-is
+  if (/[±/]|\+\/-|[A-Za-z]\d{1,2}\b/.test(spec)) {
+    return spec;
+  }
+  const genTol = generalTolDistance ?? 0.25;
+  if (genTol && Number.isFinite(genTol)) {
+    return `${spec} ±${genTol}`;
+  }
+  return spec;
+}
+
+/**
  * Deterministically cascades a complete WM Industries Control Plan from Process Flow + Mapped Balloons + Tooling Library.
+ * Guarantees 100% 1-to-1 operation coverage with the PFD (zero PFD steps dropped).
  */
 export function generateControlPlanFromKnowledgeBase(
   steps: ProcessFlowStep[],
   balloons: BalloonItem[],
-  toolingLibrary: ToolingLibraryItem[]
+  toolingLibrary: ToolingLibraryItem[],
+  header?: DrawingHeader
 ): ControlPlanRow[] {
   const numbered = balloons.filter((b) => !b.isVisual);
   const rows: ControlPlanRow[] = [];
+  const ctqList = numbered.filter((b) => b.ctq && b.ctq !== '-');
+  const firstStepNo = steps.length > 0 ? Math.min(...steps.map((s) => s.step)) : 10;
 
   for (const step of steps) {
     const opStr = String(step.step);
@@ -355,14 +456,56 @@ export function generateControlPlanFromKnowledgeBase(
     const machineStation = normalizeMachineForStep(step);
     const opReactionPlan = getOperationReactionPlan(step);
     const stepBalloons = numbered.filter((b) => String(b.operationNo) === opStr);
-    const isIncoming = opLow.includes('incoming') || opLow.includes('inward');
+
+    const isInitialIncoming =
+      step.step === firstStepNo && (opLow.includes('incoming') || opLow.includes('inward') || opLow.includes('receiv'));
+    const isMidRouteOutsourced =
+      !isInitialIncoming &&
+      (opLow.includes('hardening') ||
+        opLow.includes('hardning') ||
+        opLow.includes('heat treat') ||
+        opLow.includes('outsource') ||
+        (opLow.includes('inward') && step.step > firstStepNo));
+    const isMarking = opLow.includes('marking') || opLow.includes('etch');
+    const isFinal = opLow.includes('final') || opLow.includes('pdi') || opLow.includes('audit');
+    const isStorage = opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack');
+    const pfdMentionsInProcessY = /\(y\)|in-process|stagewise/i.test(step.controlMethod || '');
+
+    // Track primary cutting tools already emitted in this operation so secondary features use Standard Tooling (N/A)
+    const usedToolsInOp = new Set<string>();
 
     if (stepBalloons.length > 0) {
       for (const b of stepBalloons) {
         const tool = matchToolingLibrary(step, b, toolingLibrary);
         const isTightOrCtq =
           Boolean(b.ctq) ||
-          (b.minVal !== '-' && b.maxVal !== '-' && Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal)) <= 0.15);
+          (b.minVal !== '-' && b.maxVal !== '-' && Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal)) <= 0.15) ||
+          (b.featureType === 'thread' && Boolean(b.ctq));
+
+        let toolName = 'Standard Tooling';
+        let rpm = 'N/A';
+        let feed = 'N/A';
+        let freq = 'N/A';
+
+        if (isInitialIncoming || isMidRouteOutsourced) {
+          toolName = 'NA';
+        } else if (tool) {
+          const toolKey = tool.toolingInsert;
+          if (toolKey === 'Standard Tooling' || usedToolsInOp.has(toolKey)) {
+            toolName = 'Standard Tooling';
+            rpm = 'N/A';
+            feed = 'N/A';
+            freq = 'N/A';
+          } else {
+            usedToolsInOp.add(toolKey);
+            toolName = tool.toolingInsert;
+            rpm = tool.cuttingSpeedRpm;
+            feed = tool.feedMmRev;
+            freq = tool.insertChangeFreq;
+          }
+        }
+
+        const useHourlyY = !isInitialIncoming && !isMidRouteOutsourced && (isTightOrCtq || (pfdMentionsInProcessY && (b.featureType === 'inner_diameter' || b.featureType === 'bore') && b.measuringMethod.toLowerCase().includes('bore')));
 
         rows.push({
           id: crypto.randomUUID(),
@@ -371,38 +514,84 @@ export function generateControlPlanFromKnowledgeBase(
           machineStation,
           balloonNo: b.balloonNo,
           productChar: b.parameter,
-          specTolerance: b.specification,
+          specTolerance: isInitialIncoming
+            ? b.specification
+            : formatControlPlanSpec(b, header?.generalTolDistance),
           specialChar: b.ctq || '',
-          toolingInsert: isIncoming ? 'NA' : tool?.toolingInsert || 'Standard Tooling',
-          cuttingSpeedRpm: isIncoming ? 'N/A' : tool?.cuttingSpeedRpm || 'N/A',
-          feedMmRev: isIncoming ? 'N/A' : tool?.feedMmRev || 'N/A',
-          insertChangeFreq: isIncoming ? 'N/A' : tool?.insertChangeFreq || 'N/A',
+          toolingInsert: toolName,
+          cuttingSpeedRpm: rpm,
+          feedMmRev: feed,
+          insertChangeFreq: freq,
           evaluationTechnique: b.measuringMethod || 'Vernier Caliper',
-          sampleSize: isIncoming ? 'As per SP' : isTightOrCtq ? '1/Hr' : 'First piece',
-          responsibility: isIncoming
-            ? 'Quality Inspector'
-            : isTightOrCtq
-              ? 'Quality Inspector / Operator'
-              : 'Quality Inspector',
-          controlMethod: isIncoming
+          sampleSize: isInitialIncoming || isMidRouteOutsourced ? 'As per SP' : useHourlyY ? '1/Hr' : 'First piece',
+          responsibility:
+            isInitialIncoming || isMidRouteOutsourced
+              ? 'Quality Inspector'
+              : useHourlyY
+                ? 'Quality Inspector / Operator'
+                : 'Quality Inspector',
+          controlMethod: isInitialIncoming
             ? 'Work Instruction of Inward Inspection / Inward Inspection Report'
-            : isTightOrCtq
-              ? 'First-Piece Setup Inspection Report / Stagewise Inspection Report'
-              : tool?.controlMethod || 'First-Piece Setup Inspection Report',
+            : isMidRouteOutsourced
+              ? step.controlMethod || 'Hardness Test Report & Heat Treatment Certificate Review'
+              : useHourlyY
+                ? 'First-Piece Setup Inspection Report / In-Process Inspection Report (Y)'
+                : tool?.controlMethod || 'First-Piece Setup Inspection Report',
           reactionPlan: opReactionPlan,
         });
       }
+    } else if (!isInitialIncoming && !isMidRouteOutsourced && !isMarking && !isFinal && !isStorage) {
+      // GAP 2 FIX: Intermediate/setup PFD operation with 0 final-drawing balloons (e.g. Centre Drilling A4 Size,
+      // Rough OD Pin Turning 63±0.5, Trunnion Rough ID Turning). NEVER drop a PFD step from the Control Plan!
+      const fallbackItems = (step.productChars || opDesc)
+        .split(/[•;\n]+|,\s*(?=[A-Z•])/g)
+        .map((s) => s.replace(/^[-•\s]+/, '').trim())
+        .filter((s) => s && s.toLowerCase() !== 'none');
+      const itemsToEmit = fallbackItems.length > 0 ? fallbackItems : [opDesc];
+
+      itemsToEmit.forEach((itemText, idx) => {
+        const parenMatch = itemText.match(/^(.+?)\s*[:(]\s*([\dØR±+\-./\sA-Za-z]+)\)?$/);
+        const pChar = parenMatch ? parenMatch[1].trim() : itemText;
+        const pSpec = parenMatch ? parenMatch[2].trim() : 'As per In-Process Std / WI';
+        const tool = matchToolingLibrary(step, null, toolingLibrary);
+        rows.push({
+          id: crypto.randomUUID(),
+          opNo: opStr,
+          processDesc: opDesc,
+          machineStation,
+          balloonNo: '-',
+          productChar: pChar,
+          specTolerance: pSpec,
+          specialChar: '',
+          toolingInsert: idx === 0 ? tool?.toolingInsert || 'Standard Tooling' : 'Standard Tooling',
+          cuttingSpeedRpm: idx === 0 ? tool?.cuttingSpeedRpm || 'N/A' : 'N/A',
+          feedMmRev: idx === 0 ? tool?.feedMmRev || 'N/A' : 'N/A',
+          insertChangeFreq: idx === 0 ? tool?.insertChangeFreq || 'N/A' : 'N/A',
+          evaluationTechnique: opLow.includes('cent') ? 'Centering Gauge / Visual' : 'Vernier Caliper / Bore Gauge',
+          sampleSize: 'First piece',
+          responsibility: 'Quality Inspector',
+          controlMethod: step.controlMethod || 'First-Piece Setup Inspection Report',
+          reactionPlan: opReactionPlan,
+        });
+      });
     }
 
-    // Add standard administrative/verification rows matching WM Industries' manual Control Plan
-    if (isIncoming) {
+    // Add standard administrative/verification rows matching WM Industries' manual Control Plans
+    if (isInitialIncoming) {
+      const matNote = [
+        header?.material ? `Material ${header.material}` : '',
+        ...(header?.notes || []).filter((n) => /hardness|bhn|hbw|hrc|nqt|heat/i.test(n)),
+      ]
+        .filter(Boolean)
+        .join(' | ');
+
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
         processDesc: opDesc,
         machineStation,
         balloonNo: '-',
-        productChar: 'MTC Verification',
+        productChar: matNote ? `MTC Verification (${matNote})` : 'MTC Verification',
         specTolerance: 'As per Standard',
         specialChar: '',
         toolingInsert: 'NA',
@@ -413,7 +602,7 @@ export function generateControlPlanFromKnowledgeBase(
         sampleSize: '1 per Lot',
         responsibility: 'Quality Inspector',
         controlMethod: 'Work Instruction of Inward Inspection / Inward Inspection Report',
-        reactionPlan: 'Hold lot, inform QA Head, and issue Supplier NC Log',
+        reactionPlan: opReactionPlan,
       });
       rows.push({
         id: crypto.randomUUID(),
@@ -432,9 +621,30 @@ export function generateControlPlanFromKnowledgeBase(
         sampleSize: '1',
         responsibility: 'Operator',
         controlMethod: 'Work Instruction of Inward Inspection / Inward Inspection Report',
-        reactionPlan: 'Hold lot, inform QA Head, and issue Supplier NC Log',
+        reactionPlan: opReactionPlan,
       });
-    } else if (opLow.includes('marking') || opLow.includes('etch')) {
+    } else if (isMidRouteOutsourced) {
+      rows.push({
+        id: crypto.randomUUID(),
+        opNo: opStr,
+        processDesc: opDesc,
+        machineStation,
+        balloonNo: '-',
+        productChar:
+          'Heat treatment certificate, Heat treatment graph, Hardness test report, 3.1 Certificate verification',
+        specTolerance: 'As per Drawing / Standard',
+        specialChar: '',
+        toolingInsert: 'NA',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        evaluationTechnique: 'Visual Report Checking',
+        sampleSize: '1 per Lot',
+        responsibility: 'Quality Inspector',
+        controlMethod: step.controlMethod || 'Supplier Test Report & Inward Verification Log',
+        reactionPlan: opReactionPlan,
+      });
+    } else if (isMarking) {
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
@@ -444,7 +654,7 @@ export function generateControlPlanFromKnowledgeBase(
         productChar: 'Sr No, Company Code, Heat Code, Part Name Clarity',
         specTolerance: 'Legible as per Drawing',
         specialChar: '',
-        toolingInsert: 'Marking Punch',
+        toolingInsert: 'NA',
         cuttingSpeedRpm: 'N/A',
         feedMmRev: 'N/A',
         insertChangeFreq: 'N/A',
@@ -452,9 +662,15 @@ export function generateControlPlanFromKnowledgeBase(
         sampleSize: '100%',
         responsibility: 'Quality Inspector',
         controlMethod: 'As per Work Instruction',
-        reactionPlan: 'Segregate and re-mark; inform QA Head',
+        reactionPlan: opReactionPlan,
       });
-    } else if (opLow.includes('final') || opLow.includes('pdi')) {
+    } else if (isFinal) {
+      const ctqSummary =
+        ctqList.length > 0
+          ? ctqList
+              .map((b, idx) => `${idx + 1}) ${b.parameter}: ${b.specification} [${b.ctq}]`)
+              .join('\n')
+          : '';
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
@@ -463,7 +679,7 @@ export function generateControlPlanFromKnowledgeBase(
         balloonNo: 'All',
         productChar: 'Dimensions & Visual as per PDI Report',
         specTolerance: 'Master Drawing',
-        specialChar: '',
+        specialChar: ctqSummary,
         toolingInsert: 'All Master Gauges',
         cuttingSpeedRpm: 'N/A',
         feedMmRev: 'N/A',
@@ -472,16 +688,16 @@ export function generateControlPlanFromKnowledgeBase(
         sampleSize: 'As per SP',
         responsibility: 'Quality Inspector',
         controlMethod: 'Final PDI Report & Visual Release Sign-off',
-        reactionPlan: 'Hold shipment lot, route to Material Review Board (MRB) for 100% check',
+        reactionPlan: opReactionPlan,
       });
-    } else if (opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack')) {
+    } else if (isStorage) {
       rows.push({
         id: crypto.randomUUID(),
         opNo: opStr,
         processDesc: opDesc,
         machineStation,
         balloonNo: '-',
-        productChar: 'Rust Oil, Thread Protection Cap, Wooden Box Packing',
+        productChar: 'As per Work Instruction (Rust Oil, Protection Cap, Wooden Box Packing)',
         specTolerance: 'As per Packing Std',
         specialChar: '',
         toolingInsert: 'NA',
@@ -492,7 +708,7 @@ export function generateControlPlanFromKnowledgeBase(
         sampleSize: '100%',
         responsibility: 'Quality Inspector',
         controlMethod: 'Identification Tag / Store WI',
-        reactionPlan: 'Clean, re-oil, repack, and inform QA Head',
+        reactionPlan: opReactionPlan,
       });
     }
   }
@@ -553,8 +769,13 @@ export function createDefaultIndexItems(): PpapIndexItem[] {
     { srNo: '15', requirement: 'Master Sample', level3Code: 'R', applicable: 'NA' },
     { srNo: '16', requirement: 'Checking Aids', level3Code: 'R', applicable: 'Applicable' },
     { srNo: '17', requirement: 'Customer Specific Requirements', level3Code: 'S', applicable: 'NA' },
+    { srNo: '17.1', requirement: 'Customer QA Requirement Sheet', level3Code: 'S', applicable: 'NA' },
+    { srNo: '17.2', requirement: 'COC', level3Code: 'S', applicable: 'NA' },
     { srNo: '17.3', requirement: 'Packaging STD', level3Code: 'S', applicable: 'Applicable' },
+    { srNo: '17.4', requirement: 'Supplier List', level3Code: 'S', applicable: 'NA' },
+    { srNo: '17.5', requirement: 'Routecard', level3Code: 'S', applicable: 'NA' },
     { srNo: '18', requirement: 'Part Submission Warrant (PSW)', level3Code: 'S', applicable: 'Applicable' },
+    { srNo: '18.1', requirement: 'Part Submission Warrant (PSW) Scan Copy', level3Code: 'S', applicable: 'NA' },
   ];
 }
 

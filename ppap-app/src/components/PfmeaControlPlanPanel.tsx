@@ -12,6 +12,7 @@ import {
 import type {
   BalloonItem,
   ControlPlanRow,
+  DrawingHeader,
   FmeaLibraryItem,
   PfmeaRow,
   ProcessFlowStep,
@@ -23,6 +24,7 @@ import {
 } from '../lib/ppapGenerators';
 
 interface Props {
+  header: DrawingHeader;
   partName: string;
   material: string;
   steps: ProcessFlowStep[];
@@ -40,6 +42,7 @@ interface Props {
 }
 
 export const PfmeaControlPlanPanel: React.FC<Props> = ({
+  header,
   steps,
   balloons,
   fmeaLibrary,
@@ -63,10 +66,20 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
       return;
     }
     const nextPfmea = generatePfmeaFromKnowledgeBase(steps, balloons, fmeaLibrary);
-    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary);
+    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header);
     onChangePfmea(nextPfmea);
     onChangeControlPlan(nextCp);
     onToast(`Generated ${nextPfmea.length} PFMEA rows & ${nextCp.length} Control Plan rows ($0 instant)!`);
+  }
+
+  function handleRebuildControlPlanOnly() {
+    if (steps.length === 0) {
+      onError('Load or create a Process Flow in Step 2 first.');
+      return;
+    }
+    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header);
+    onChangeControlPlan(nextCp);
+    onToast(`Rebuilt ${nextCp.length} Control Plan rows from active PFD & mapped balloons!`);
   }
 
   function addPfmeaRow() {
@@ -159,6 +172,15 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleRebuildControlPlanOnly}
+            className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100"
+            title="Refresh Control Plan from current PFD + Mapped Balloons without overwriting your AI PFMEA"
+          >
+            <ClipboardList className="h-3.5 w-3.5" />
+            Rebuild Control Plan ($0)
+          </button>
           <button
             type="button"
             onClick={subTab === 'pfmea' ? addPfmeaRow : addCpRow}

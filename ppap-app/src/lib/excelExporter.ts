@@ -253,7 +253,18 @@ function addCheckingAidSheet(
     }
     return false;
   });
-  const list = matched.length > 0 ? matched : instruments;
+  // Prefer valid non-expired instruments when another valid instrument of the same category already covers the range
+  const today = new Date();
+  const nonExpired = matched.filter((i) => !i.due_date || new Date(i.due_date) >= today);
+  const filteredMatched = matched.filter((inst) => {
+    const isExp = inst.due_date ? new Date(inst.due_date) < today : false;
+    if (!isExp) return true;
+    // Keep expired gauge only if no non-expired gauge of the same instrument_name exists
+    return !nonExpired.some(
+      (v) => v.instrument_name.toLowerCase() === inst.instrument_name.toLowerCase()
+    );
+  });
+  const list = filteredMatched.length > 0 ? filteredMatched : instruments;
 
   const ws = wb.addWorksheet('CHECKING AID', {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0 },
@@ -315,6 +326,14 @@ function addCheckingAidSheet(
     });
     ws.getRow(r).height = 20;
   });
+
+  const caFoot = 9 + list.length;
+  ws.mergeCells(caFoot, 1, caFoot, 4);
+  ws.getCell(caFoot, 1).value = `Prepared By : ${settings?.prepared_by || 'Mr. Rakesh'}`;
+  ws.mergeCells(caFoot, 5, caFoot, 8);
+  ws.getCell(caFoot, 5).value = `Approved By : ${settings?.approved_by || 'Mr. Vinayak Aute'}`;
+  styleCell(ws.getCell(caFoot, 1), { bold: true, align: 'left', border: false });
+  styleCell(ws.getCell(caFoot, 5), { bold: true, align: 'left', border: false });
 }
 
 /**
@@ -562,14 +581,26 @@ export async function exportDimensionalResultExcel(
     }
   }
 
-  // Footer Sign-off row
-  currentRow += 1;
-  ws.mergeCells(currentRow, 2, currentRow, 9);
-  ws.getCell(currentRow, 2).value = 'Prepared By : ___________________________';
-  ws.mergeCells(currentRow, 10, currentRow, 19);
-  ws.getCell(currentRow, 10).value = 'Approved By : ___________________________';
+  // Remarks & Footer Sign-off rows matching Hidromas HID-QA-F-02 manual template
+  ws.mergeCells(currentRow, 2, currentRow, 8);
+  ws.getCell(currentRow, 2).value = 'Supplier Remarks:';
+  ws.mergeCells(currentRow, 9, currentRow, 19);
+  ws.getCell(currentRow, 9).value = 'Hidromas Remarks:';
+  styleCell(ws.getCell(currentRow, 2), { bold: true, align: 'left' });
+  styleCell(ws.getCell(currentRow, 9), { bold: true, align: 'left' });
+  for (let c = 2; c <= 19; c++) ws.getCell(currentRow, c).border = THIN_BORDER;
+  ws.getRow(currentRow).height = 28;
+
+  currentRow += 2;
+  ws.mergeCells(currentRow, 2, currentRow, 8);
+  ws.getCell(currentRow, 2).value = `Inspected By (Supplier): ${extras?.plantSettings?.prepared_by || 'Mr. Rakesh'}`;
+  ws.mergeCells(currentRow, 9, currentRow, 14);
+  ws.getCell(currentRow, 9).value = 'Inspected By (Hidromas): ______________________';
+  ws.mergeCells(currentRow, 15, currentRow, 19);
+  ws.getCell(currentRow, 15).value = `Approved By: ${extras?.plantSettings?.approved_by || 'Mr. Vinayak Aute'}`;
   styleCell(ws.getCell(currentRow, 2), { bold: true, align: 'left', border: false });
-  styleCell(ws.getCell(currentRow, 10), { bold: true, align: 'left', border: false });
+  styleCell(ws.getCell(currentRow, 9), { bold: true, align: 'left', border: false });
+  styleCell(ws.getCell(currentRow, 15), { bold: true, align: 'left', border: false });
   };
 
   // Populated Design Record (full drawing-to-Excel traceability table + embedded ballooned drawing)

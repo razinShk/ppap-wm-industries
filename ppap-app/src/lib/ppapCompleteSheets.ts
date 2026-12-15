@@ -105,7 +105,24 @@ export function addIndexSheet(
     ws.getRow(r).height = 19;
   });
 
-  const foot = 10 + items.length;
+  // S / R / NA Legend matching WM Industries' manual INDEX sheet
+  const legStart = 9 + items.length;
+  const legendRows: Array<[string, string]> = [
+    ['S', 'Supplier shall submit to designated customer Part Approval activity'],
+    ['R', 'Supplier shall retain at appropriate location and make available upon request'],
+    ['NA', 'Not Applicable'],
+  ];
+  legendRows.forEach(([code, desc], idx) => {
+    const lr = legStart + idx;
+    ws.getCell(lr, 1).value = code;
+    ws.mergeCells(lr, 2, lr, 4);
+    ws.getCell(lr, 2).value = desc;
+    style(ws.getCell(lr, 1), { bold: true, fill: 'FFF1F5F9', size: 9 });
+    style(ws.getCell(lr, 2), { align: 'left', fill: 'FFF8FAFC', size: 9 });
+    ws.getRow(lr).height = 18;
+  });
+
+  const foot = legStart + legendRows.length + 1;
   ws.mergeCells(foot, 1, foot, 2);
   ws.getCell(foot, 1).value = `Prepared By: ${settings?.prepared_by || 'Mr. Rakesh'}`;
   ws.mergeCells(foot, 3, foot, 4);
@@ -600,8 +617,10 @@ export function addMsaSheet(
     ['R-bar-bar', 'IF(COUNT(M10,M14,M18)>0,AVERAGE(M10,M14,M18),"")', 'EV = R-bar-bar * 0.5908', `IF(ISNUMBER(C${rBase + 1}),C${rBase + 1}*0.5908,"")`],
     ['X-diff (Appraisers)', 'IF(COUNT(M7:M9,M11:M13,M15:M17)>0,MAX(AVERAGE(M7:M9),AVERAGE(M11:M13),AVERAGE(M15:M17))-MIN(AVERAGE(M7:M9),AVERAGE(M11:M13),AVERAGE(M15:M17)),"")', 'AV', `IF(AND(ISNUMBER(C${rBase + 2}),ISNUMBER(G${rBase + 1})),SQRT(MAX(0,(C${rBase + 2}*0.5231)^2-(G${rBase + 1}^2/30))),"")`],
     ['GRR = SQRT(EV²+AV²)', `IF(AND(ISNUMBER(G${rBase + 1}),ISNUMBER(G${rBase + 2})),SQRT(G${rBase + 1}^2+G${rBase + 2}^2),"")`, 'PV = Rp * 0.3146', `IF(ISNUMBER(M${partAvgRow}),M${partAvgRow}*0.3146,"")`],
-    ['%GRR = 100*(GRR/Tol)', `IF(AND(ISNUMBER(C${rBase + 3}),ISNUMBER(F${rBase}),F${rBase}>0),100*(C${rBase + 3}/F${rBase}),"")`, 'ndc = 1.41*(PV/GRR)', `IF(AND(ISNUMBER(G${rBase + 3}),ISNUMBER(C${rBase + 3}),C${rBase + 3}>0),INT(1.41*(G${rBase + 3}/C${rBase + 3})),"")`],
-    ['Acceptance Status', `IF(NOT(ISNUMBER(C${rBase + 4})),"Pending Readings",IF(C${rBase + 4}<10,"ACCEPTABLE (<10%)",IF(C${rBase + 4}<=30,"MARGINAL (10-30%)","UNACCEPTABLE (>30%)")))`, '', ''],
+    ['%EV = 100*(EV/Tol)', `IF(AND(ISNUMBER(G${rBase + 1}),ISNUMBER(F${rBase}),F${rBase}>0),100*(G${rBase + 1}/F${rBase}),"")`, '%AV = 100*(AV/Tol)', `IF(AND(ISNUMBER(G${rBase + 2}),ISNUMBER(F${rBase}),F${rBase}>0),100*(G${rBase + 2}/F${rBase}),"")`],
+    ['%GRR = 100*(GRR/Tol)', `IF(AND(ISNUMBER(C${rBase + 3}),ISNUMBER(F${rBase}),F${rBase}>0),100*(C${rBase + 3}/F${rBase}),"")`, '%PV = 100*(PV/Tol)', `IF(AND(ISNUMBER(G${rBase + 3}),ISNUMBER(F${rBase}),F${rBase}>0),100*(G${rBase + 3}/F${rBase}),"")`],
+    ['UCLR = R-bar-bar * 2.58', `IF(ISNUMBER(C${rBase + 1}),C${rBase + 1}*2.58,"")`, 'ndc = 1.41*(PV/GRR)', `IF(AND(ISNUMBER(G${rBase + 3}),ISNUMBER(C${rBase + 3}),C${rBase + 3}>0),INT(1.41*(G${rBase + 3}/C${rBase + 3})),"")`],
+    ['Acceptance Status', `IF(NOT(ISNUMBER(C${rBase + 5})),"Pending Readings",IF(C${rBase + 5}<10,"ACCEPTABLE (<10%)",IF(C${rBase + 5}<=30,"MARGINAL (10-30%)","UNACCEPTABLE (>30%)")))`, 'AIAG Criteria', '"<10% Acceptable | 10-30% Marginal | >30% Unacceptable (ndc >= 5)"'],
   ];
 
   grrRows.forEach(([l1, f1, l2, f2], i) => {
@@ -656,6 +675,13 @@ export function addQualifiedLabSheet(
   ws.getCell('D5').value = settings?.lab_nabl !== false ? 'YES' : 'NO';
   for (let c = 1; c <= 4; c++) style(ws.getCell(5, c), { align: c === 2 || c === 3 ? 'left' : 'center' });
   ws.getRow(5).height = 36;
+
+  ws.mergeCells('A7:B7');
+  ws.getCell('A7').value = `Prepared By: ${settings?.prepared_by || 'Mr. Rakesh'}`;
+  ws.mergeCells('C7:D7');
+  ws.getCell('C7').value = `Approved By: ${settings?.approved_by || 'Mr. Vinayak Aute'}`;
+  style(ws.getCell('A7'), { bold: true, align: 'left', border: false });
+  style(ws.getCell('C7'), { bold: true, align: 'left', border: false });
 }
 
 export function addPackagingSheet(
@@ -759,24 +785,42 @@ export function addPswSheet(
     ws.getRow(r).height = 24;
   });
 
-  ws.mergeCells('A14:D15');
+  ws.mergeCells('A14:D14');
   ws.getCell('A14').value =
-    `DECLARATION: I affirm that the samples represented by this warrant are representative of our parts made by a process that meets all Production Part Approval Process (PPAP) 4th Edition Requirements at the production rate of ${psw.productionRateQty} / ${psw.productionRateHours} hours.`;
-  style(ws.getCell('A14'), { align: 'left', size: 9 });
+    'MATERIALS REPORTING & MARKING: Substances of Concern (IMDS): NA  |  Polymeric Parts ISO Marking: NA  |  Customer Tool Properly Tagged: NA';
+  style(ws.getCell('A14'), { align: 'left', size: 9, fill: 'FFF8FAFC' });
+  ws.getRow(14).height = 20;
 
-  ws.getCell('A17').value = 'Authorized Print Name';
-  ws.getCell('B17').value = settings?.approved_by || 'Mr. Vinayak Aute';
-  ws.getCell('C17').value = 'Title / Phone';
-  ws.getCell('D17').value = `${settings?.approver_title || 'Plant Head'} (${settings?.approver_phone || '+919028056758'})`;
+  ws.mergeCells('A15:D16');
+  ws.getCell('A15').value =
+    `DECLARATION: I affirm that the samples represented by this warrant are representative of our parts made by a process that meets all Production Part Approval Process (PPAP) 4th Edition Requirements at the production rate of ${psw.productionRateQty} / ${psw.productionRateHours} hours. These results meet all drawing and specification requirements: YES.${psw.comments ? ` Comments: ${psw.comments}` : ''}`;
+  style(ws.getCell('A15'), { align: 'left', size: 9 });
+
+  ws.getCell('A18').value = 'Authorized Print Name';
+  ws.getCell('B18').value = settings?.approved_by || 'Mr. Vinayak Aute';
+  ws.getCell('C18').value = 'Title / Phone';
+  ws.getCell('D18').value = `${settings?.approver_title || 'Plant Head'} (${settings?.approver_phone || '+919028056758'})`;
   for (let c = 1; c <= 4; c++) {
-    style(ws.getCell(17, c), { bold: c === 1 || c === 3, align: 'left', fill: c === 1 || c === 3 ? 'FFF8FAFC' : undefined });
+    style(ws.getCell(18, c), { bold: c === 1 || c === 3, align: 'left', fill: c === 1 || c === 3 ? 'FFF8FAFC' : undefined });
   }
-  ws.getRow(17).height = 22;
+  ws.getRow(18).height = 22;
 
-  ws.mergeCells('A19:B19');
-  ws.getCell('A19').value = 'Organization Authorized Signature: ______________________';
-  ws.mergeCells('C19:D19');
-  ws.getCell('C19').value = 'Customer Signature: ______________________';
-  style(ws.getCell('A19'), { bold: true, align: 'left', border: false });
-  style(ws.getCell('C19'), { bold: true, align: 'left', border: false });
+  ws.mergeCells('A20:B20');
+  ws.getCell('A20').value = 'Organization Authorized Signature: ______________________';
+  ws.mergeCells('C20:D20');
+  ws.getCell('C20').value = `Date: ${header.inspectionDate || ''}`;
+  style(ws.getCell('A20'), { bold: true, align: 'left', border: false });
+  style(ws.getCell('C20'), { bold: true, align: 'left', border: false });
+
+  ws.mergeCells('A22:D22');
+  ws.getCell('A22').value = 'FOR CUSTOMER USE ONLY — Part Warrant Disposition:   ☐ Approved     ☐ Rejected     ☐ Other';
+  style(ws.getCell('A22'), { bold: true, align: 'left', size: 9, fill: 'FFE2E8F0' });
+  ws.getRow(22).height = 22;
+
+  ws.mergeCells('A24:B24');
+  ws.getCell('A24').value = 'Customer Signature: ______________________';
+  ws.mergeCells('C24:D24');
+  ws.getCell('C24').value = `Customer Print Name: ${sanitizeCustomerName(header.customerName)}   |   Date: ______________`;
+  style(ws.getCell('A24'), { bold: true, align: 'left', border: false });
+  style(ws.getCell('C24'), { bold: true, align: 'left', border: false });
 }

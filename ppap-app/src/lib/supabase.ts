@@ -278,16 +278,27 @@ export async function extractProcessFlowAI(opts: {
   }));
 }
 
+export interface BalloonOpMappingResult {
+  balloonNo: string;
+  operationNo: string;
+  operationName: string;
+  refinedParameter?: string;
+  refinedFeatureType?: string;
+  isAsForged?: boolean;
+}
+
 export async function mapBalloonsToOpsAI(
   partName: string,
   steps: ProcessFlowStep[],
-  balloons: BalloonItem[]
-): Promise<Array<{ balloonNo: string; operationNo: string; operationName: string }>> {
+  balloons: BalloonItem[],
+  balloonedImageDataUrl?: string | null
+): Promise<BalloonOpMappingResult[]> {
   const numbered = balloons.filter((b) => !b.isVisual);
   if (numbered.length === 0 || steps.length === 0) return [];
   const data = await callProcessFlowEdge({
     mode: 'map_balloons',
     partName,
+    imageDataUrl: balloonedImageDataUrl || undefined,
     steps: steps.map(({ step, symbol, operation, machine, productChars, processChars, controlMethod }) => ({
       step,
       symbol,

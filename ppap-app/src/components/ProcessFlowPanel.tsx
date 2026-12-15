@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import type { BalloonItem, PfdSymbol, ProcessFlowStep, ProcessFlowTemplate } from '../types';
 import { renderDrawingFile } from '../lib/pdfRenderer';
-import { extractProcessFlowAI, mapBalloonsToOpsAI } from '../lib/supabase';
+import { extractProcessFlowAI, mapBalloonsToOpsAI, type BalloonOpMappingResult } from '../lib/supabase';
 import { parseProcessFlowFromXlsx } from '../lib/excelParser';
 
 interface Props {
@@ -23,9 +23,10 @@ interface Props {
   steps: ProcessFlowStep[];
   templates: ProcessFlowTemplate[];
   balloons: BalloonItem[];
+  getBalloonedImage?: () => string | null;
   onChangeSteps: (steps: ProcessFlowStep[]) => void;
   onAssignBalloonOp: (balloonId: string, operationNo: string, operationName: string) => void;
-  onBulkAssignOps: (mappings: Array<{ balloonNo: string; operationNo: string; operationName: string }>) => void;
+  onBulkAssignOps: (mappings: BalloonOpMappingResult[]) => void;
   onExportPfd: () => void;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
@@ -47,6 +48,7 @@ export const ProcessFlowPanel: React.FC<Props> = ({
   steps,
   templates,
   balloons,
+  getBalloonedImage,
   onChangeSteps,
   onAssignBalloonOp,
   onBulkAssignOps,
@@ -167,11 +169,12 @@ export const ProcessFlowPanel: React.FC<Props> = ({
       onError('Auto-balloon a drawing in Step 1 first.');
       return;
     }
-    setBusy(`Mapping ${numberedBalloons.length} balloons to ${steps.length} operations via AI…`);
+    setBusy(`Mapping ${numberedBalloons.length} balloons to ${steps.length} operations via Vision + PFD AI…`);
     try {
-      const mappings = await mapBalloonsToOpsAI(partName, steps, numberedBalloons);
+      const imgUrl = getBalloonedImage ? getBalloonedImage() : null;
+      const mappings = await mapBalloonsToOpsAI(partName, steps, numberedBalloons, imgUrl);
       onBulkAssignOps(mappings);
-      onToast(`Mapped ${mappings.length} balloons to Process Flow operations!`);
+      onToast(`Mapped ${mappings.length} balloons using Drawing Vision + PFD & updated Control Plan!`);
     } catch (err: any) {
       onError(err?.message || 'Failed to map balloons');
     } finally {

@@ -47,6 +47,7 @@ import {
   fetchPlantKnowledgeBase,
   generatePfmeaWithAI,
   saveDrawingToSupabase,
+  type BalloonOpMappingResult,
 } from './lib/supabase';
 import {
   createDefaultVisualRows,
@@ -61,8 +62,10 @@ import {
   createDefaultPackaging,
   createDefaultPsw,
   createDefaultSpcConfig,
+  deterministicPfdAnchors,
   generateControlPlanFromKnowledgeBase,
   generatePfmeaFromKnowledgeBase,
+  isControlPlanSyncedWithPfd,
 } from './lib/ppapGenerators';
 import {
   computeCollisionFreeBalloonPositions,
@@ -317,6 +320,12 @@ export default function App() {
       setSavedId(null);
       setBalloons(createDefaultVisualRows());
       setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
+      // Clear downstream part-specific tables so stale rows from a previous part never leak
+      setProcessSteps([]);
+      setPfmeaRows([]);
+      setControlPlanRows([]);
+      setSpc(createDefaultSpcConfig([]));
+      setMsaStudies(createDefaultMsaConfigs([], instruments, plantSettings));
       setSelectedId(null);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to render drawing');
@@ -450,12 +459,26 @@ export default function App() {
           acceptanceCriteria: parsed.acceptanceCriteria,
           bbox: d.bbox,
           obs: ['', '', '', '', ''],
-          remarks: [needsVerify && verifyNote ? verifyNote : '', gdtInfo].filter(Boolean).join(' | '),
+          remarks: [
+            d.isReference ? 'As Forged (Ref)' : '',
+            needsVerify && verifyNote ? verifyNote : '',
+            gdtInfo,
+          ]
+            .filter(Boolean)
+            .join(' | '),
         };
       });
 
       const placedItems = computeCollisionFreeBalloonPositions(drawing.canvas, numberedItems);
-      setBalloons([...createDefaultVisualRows(), ...placedItems]);
+      const nextBalloons = [...createDefaultVisualRows(), ...placedItems];
+      setBalloons(nextBalloons);
+      // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
+      setPfmeaRows([]);
+      setControlPlanRows(
+        processSteps.length > 0
+          ? generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, mergedHeader)
+          : []
+      );
       showToast(`Auto-ballooned ${placedItems.length} dimensions!`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Auto-ballooning failed');
@@ -622,23 +645,142 @@ export default function App() {
     setSelectedId(newItem.id);
   }
 
-  function handleAssignBalloonOp(balloonId: string, operationNo: string, operationName: string) {
-    setBalloons((prev) =>
-      prev.map((b) => (b.id === balloonId ? { ...b, operationNo, operationName } : b))
+  function handleChangeProcessSteps(nextSteps: ProcessFlowStep[]) {
+    setProcessSteps(nextSteps);
+    const validOps = new Set(nextSteps.map((s) => String(s.step)));
+    const anchors = deterministicPfdAnchors(nextSteps, balloons);
+
+    const syncedBalloons = balloons.map((b) => {
+      if (b.isVisual) return b;
+      const anchored = anchors.get(String(b.balloonNo));
+      if (anchored) {
+        return { ...b, operationNo: anchored.operationNo, operationName: anchored.operationName };
+      }
+      if (b.operationNo && !validOps.has(String(b.operationNo))) {
+        return { ...b, operationNo: undefined, operationName: undefined };
+      }
+      return b;
+    });
+    setBalloons(syncedBalloons);
+
+    // Always keep Control Plan 1-to-1 synced with the active PFD
+    setControlPlanRows(
+      nextSteps.length > 0
+        ? generateControlPlanFromKnowledgeBase(nextSteps, syncedBalloons, toolingLibrary, header)
+        : []
+    );
+    // If PFMEA had operations from a different PFD, clear stale PFMEA rows
+    setPfmeaRows((prev) =>
+      prev.length > 0 && prev.every((r) => validOps.has(String(r.opNo))) ? prev : []
     );
   }
 
-  function handleBulkAssignOps(
-    mappings: Array<{ balloonNo: string; operationNo: string; operationName: string }>
-  ) {
-    const mapByNo = new Map(mappings.map((m) => [String(m.balloonNo), m]));
-    setBalloons((prev) =>
-      prev.map((b) => {
-        if (b.isVisual) return b;
-        const m = mapByNo.get(String(b.balloonNo));
-        return m ? { ...b, operationNo: m.operationNo, operationName: m.operationName } : b;
-      })
+  function handleAssignBalloonOp(balloonId: string, operationNo: string, operationName: string) {
+    const nextBalloons = balloons.map((b) =>
+      b.id === balloonId ? { ...b, operationNo, operationName } : b
     );
+    setBalloons(nextBalloons);
+    if (processSteps.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
+  }
+
+  function handleBulkAssignOps(mappings: BalloonOpMappingResult[]) {
+    const mapByNo = new Map(mappings.map((m) => [String(m.balloonNo), m]));
+    const anchors = deterministicPfdAnchors(processSteps, balloons);
+    const validTypes = new Set([
+      'inner_diameter',
+      'outer_diameter',
+      'bore',
+      'length',
+      'center_distance',
+      'depth',
+      'thread',
+      'gdt',
+      'radius',
+      'chamfer',
+      'angle',
+      'surface_finish',
+      'process',
+      'other',
+    ]);
+
+    const nextBalloons = balloons.map((b) => {
+      if (b.isVisual) return b;
+      const m = mapByNo.get(String(b.balloonNo));
+      const anchored = anchors.get(String(b.balloonNo));
+      if (!m && !anchored) return b;
+
+      const opNo = anchored?.operationNo || m?.operationNo || b.operationNo;
+      const opName = anchored?.operationName || m?.operationName || b.operationName;
+
+      let nextFeatureType = b.featureType;
+      if (m?.refinedFeatureType && validTypes.has(m.refinedFeatureType)) {
+        // Prevent No-Ø linear dims from ever being turned into diameters
+        const hasDiaSym = /[ØøΦφ]|\b(dia|hole|bore)\b/i.test(`${b.rawText || ''} ${b.specification}`);
+        if (
+          (m.refinedFeatureType !== 'inner_diameter' && m.refinedFeatureType !== 'outer_diameter') ||
+          hasDiaSym
+        ) {
+          nextFeatureType = m.refinedFeatureType as BalloonItem['featureType'];
+        }
+      }
+
+      const nextParam = m?.refinedParameter?.trim() || b.parameter;
+      const nextIsRef = typeof m?.isAsForged === 'boolean' ? m.isAsForged : b.isReference;
+
+      // Re-evaluate Measuring Method & LC whenever Vision upgraded generic "Length" -> "Center Distance" or "Depth"
+      let nextMethod = b.measuringMethod;
+      let nextLc = b.leastCount;
+      if (nextFeatureType !== b.featureType || nextParam !== b.parameter) {
+        const nomNum = parseFloat((b.nominal || b.specification || '').replace(/[^\d.-]/g, ''));
+        const minN = parseFloat(b.minVal);
+        const maxN = parseFloat(b.maxVal);
+        const span = Number.isFinite(minN) && Number.isFinite(maxN) ? Math.abs(maxN - minN) : null;
+        const threadType = b.measuringMethod.toLowerCase().includes('ring')
+          ? 'external'
+          : b.measuringMethod.toLowerCase().includes('plug')
+            ? 'internal'
+            : '';
+        const gage = recommendGageAndLC(
+          nextFeatureType,
+          span,
+          nextParam,
+          b.rawText || b.specification,
+          Number.isFinite(nomNum) ? nomNum : null,
+          threadType
+        );
+        nextMethod = gage.measuringMethod;
+        nextLc = gage.leastCount;
+      }
+
+      const nextRemarks = nextIsRef
+        ? b.remarks.includes('As Forged')
+          ? b.remarks
+          : ['As Forged (Ref)', b.remarks].filter(Boolean).join(' | ')
+        : b.remarks.replace(/\s*\|\s*As Forged \(Ref\)|As Forged \(Ref\)\s*\|\s*|As Forged \(Ref\)/g, '').trim();
+
+      return {
+        ...b,
+        operationNo: opNo,
+        operationName: opName,
+        parameter: nextParam,
+        featureType: nextFeatureType,
+        isReference: nextIsRef,
+        measuringMethod: nextMethod,
+        leastCount: nextLc,
+        remarks: nextRemarks,
+      };
+    });
+
+    setBalloons(nextBalloons);
+    if (processSteps.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
   }
 
   function hasActiveWork(): boolean {
@@ -816,9 +958,9 @@ export default function App() {
       });
       if (aiRows.length > 0) {
         setPfmeaRows(aiRows);
-        if (controlPlanRows.length === 0) {
+        if (!isControlPlanSyncedWithPfd(controlPlanRows, processSteps)) {
           setControlPlanRows(
-            generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary)
+            generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
           );
         }
         showToast(`AI tailored ${aiRows.length} part-specific PFMEA rows!`);
@@ -832,11 +974,18 @@ export default function App() {
   }
 
   function handleSyncCompletePackage() {
-    if (processSteps.length > 0 && pfmeaRows.length === 0) {
+    const validOps = new Set(processSteps.map((s) => String(s.step)));
+    if (
+      processSteps.length > 0 &&
+      (pfmeaRows.length === 0 || !pfmeaRows.every((r) => validOps.has(String(r.opNo))))
+    ) {
       setPfmeaRows(generatePfmeaFromKnowledgeBase(processSteps, balloons, fmeaLibrary));
     }
-    if (processSteps.length > 0 && controlPlanRows.length === 0) {
-      setControlPlanRows(generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary));
+    if (processSteps.length > 0) {
+      // Always refresh Control Plan from active PFD + mapped balloons on Sync All Sheets
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
+      );
     }
     setPackaging(createDefaultPackaging(header, balloons));
     setSpc((prev) => ({
@@ -849,13 +998,18 @@ export default function App() {
 
   async function handleExportExcel(forceComplete = false) {
     const pngUrl = drawing ? renderBalloonedCanvasToDataUrl(drawing.canvas, balloons) : null;
+    const validOps = new Set(processSteps.map((s) => String(s.step)));
+    const pfmeaMatchesPfd =
+      pfmeaRows.length > 0 && pfmeaRows.every((r) => validOps.has(String(r.opNo)));
+    const cpMatchesPfd = isControlPlanSyncedWithPfd(controlPlanRows, processSteps);
+
     const effectivePfmea =
-      forceComplete && pfmeaRows.length === 0 && processSteps.length > 0
+      forceComplete && !pfmeaMatchesPfd && processSteps.length > 0
         ? generatePfmeaFromKnowledgeBase(processSteps, balloons, fmeaLibrary)
         : pfmeaRows;
     const effectiveCp =
-      forceComplete && controlPlanRows.length === 0 && processSteps.length > 0
-        ? generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary)
+      (forceComplete || controlPlanRows.length > 0) && !cpMatchesPfd && processSteps.length > 0
+        ? generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
         : controlPlanRows;
 
     if (forceComplete && effectivePfmea !== pfmeaRows) setPfmeaRows(effectivePfmea);
@@ -1243,7 +1397,10 @@ export default function App() {
             steps={processSteps}
             templates={pfdTemplates}
             balloons={balloons}
-            onChangeSteps={setProcessSteps}
+            getBalloonedImage={() =>
+              drawing ? renderBalloonedCanvasToDataUrl(drawing.canvas, balloons) : null
+            }
+            onChangeSteps={handleChangeProcessSteps}
             onAssignBalloonOp={handleAssignBalloonOp}
             onBulkAssignOps={handleBulkAssignOps}
             onExportPfd={handleExportPfdOnly}
@@ -1256,6 +1413,7 @@ export default function App() {
       {activeTab === 'pfmea_cp' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <PfmeaControlPlanPanel
+            header={header}
             partName={header.partName}
             material={header.material}
             steps={processSteps}
