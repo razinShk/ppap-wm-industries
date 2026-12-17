@@ -35,6 +35,7 @@ import {
   MoreHorizontal,
   Table2,
   Image as ImageIcon,
+  PlayCircle,
 } from 'lucide-react';
 import type {
   BalloonItem,
@@ -95,6 +96,7 @@ import { KnowledgeBasePanel } from './components/KnowledgeBasePanel';
 import { ComparePanel } from './components/ComparePanel';
 import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
+import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
 
 function todayDDMMYYYY() {
   const d = new Date();
@@ -211,6 +213,35 @@ export default function App() {
   );
   const [mobileDrawingView, setMobileDrawingView] = useState<'canvas' | 'table'>('canvas');
   const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [demoOpen, setDemoOpen] = useState(() => {
+    try {
+      return localStorage.getItem('wm_ppap_demo_seen_v1') !== '1';
+    } catch {
+      return false;
+    }
+  });
+  const [demoStep, setDemoStep] = useState(0);
+
+  function startDemoTour() {
+    setMobileMoreOpen(false);
+    setDemoStep(0);
+    setDemoOpen(true);
+  }
+
+  function closeDemoTour() {
+    setDemoOpen(false);
+    try {
+      localStorage.setItem('wm_ppap_demo_seen_v1', '1');
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  function handlePrepareDemoStep(step: DemoStep) {
+    if (step.tab) setActiveTab(step.tab);
+    if (typeof step.requireEditBar === 'boolean') setEditBarOpen(step.requireEditBar);
+    if (typeof step.requireMetadata === 'boolean') setMetadataOpen(step.requireMetadata);
+  }
   const [processSteps, setProcessSteps] = useState<ProcessFlowStep[]>(
     initialSession?.processSteps || []
   );
@@ -1332,10 +1363,18 @@ export default function App() {
                 ? 'bg-emerald-100 text-emerald-700'
                 : 'bg-blue-100 text-blue-700';
 
+            const tourIdMap: Partial<Record<typeof item.id, string>> = {
+              drawing: 'step-drawing',
+              pfd: 'step-pfd',
+              pfmea_cp: 'step-pfmea',
+              package: 'step-package',
+            };
+
             return (
               <button
                 key={item.id}
                 type="button"
+                data-tour={tourIdMap[item.id]}
                 onClick={() => setActiveTab(item.id)}
                 title={item.badge ? `${item.label} (${item.badge})` : item.label}
                 aria-current={isActive ? 'page' : undefined}
@@ -1386,37 +1425,53 @@ export default function App() {
           })}
         </nav>
 
-        {/* Bottom Account Area */}
-        <div
-          className={`flex items-center border-t border-white/10 p-3 ${
-            sidebarCollapsed ? 'justify-center' : 'gap-2.5'
-          }`}
-          title="Account & Sign Out"
-        >
-          <UserButton />
-          {!sidebarCollapsed && (
-            <div className="min-w-0 flex-1">
-              <div className="truncate text-xs font-semibold text-slate-100">
-                {clerkUser?.fullName || clerkUser?.username || 'Workspace User'}
+        {/* Bottom Guided Demo + Account Area */}
+        <div className="border-t border-white/10 p-2.5">
+          <button
+            type="button"
+            onClick={startDemoTour}
+            title="Start Interactive Demo Walkthrough"
+            className={`mb-2 flex items-center rounded-xl bg-blue-600/20 text-blue-300 transition-colors hover:bg-blue-600/30 hover:text-white ${
+              sidebarCollapsed
+                ? 'mx-auto h-10 w-10 justify-center'
+                : 'w-full gap-2.5 px-3 py-2 text-left text-xs font-semibold'
+            }`}
+          >
+            <PlayCircle className="h-[18px] w-[18px] shrink-0 text-blue-400" />
+            {!sidebarCollapsed && <span className="truncate">Guided Demo</span>}
+          </button>
+
+          <div
+            className={`flex items-center px-0.5 pt-1 ${
+              sidebarCollapsed ? 'justify-center' : 'gap-2.5'
+            }`}
+            title="Account & Sign Out"
+          >
+            <UserButton />
+            {!sidebarCollapsed && (
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-semibold text-slate-100">
+                  {clerkUser?.fullName || clerkUser?.username || 'Workspace User'}
+                </div>
+                <div className="truncate text-[10px] text-slate-400">
+                  {clerkUser?.primaryEmailAddress?.emailAddress || ''}
+                </div>
               </div>
-              <div className="truncate text-[10px] text-slate-400">
-                {clerkUser?.primaryEmailAddress?.emailAddress || ''}
-              </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </aside>
 
       {/* Right Main Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        {/* Collapsible Upper Edit Bar */}
-        <header className="shrink-0 border-b border-slate-200/80 bg-white">
+        {/* Collapsible Upper Edit Bar (Click anywhere on top to open, centered arrow) */}
+        <header
+          data-tour="edit-bar-area"
+          className="shrink-0 border-b border-slate-200/80 bg-white"
+        >
           {editBarOpen ? (
-            <div
-              id="upper-edit-bar"
-              className="flex max-h-[42dvh] flex-wrap items-center justify-between gap-2 overflow-y-auto px-3 py-2 md:max-h-none md:overflow-visible md:px-4"
-            >
-              <div className="flex w-full flex-wrap items-center gap-2 md:w-auto">
+            <div id="upper-edit-bar">
+              <div className="flex max-h-[42dvh] flex-wrap items-center gap-2 overflow-y-auto px-3 py-2 md:max-h-none md:overflow-visible md:px-4">
                 {/* Local DesignDrawing/ Quick-Picker */}
                 {localFiles.length > 0 && (
                   <div className="flex w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 sm:w-auto md:py-1.5">
@@ -1438,7 +1493,10 @@ export default function App() {
                 )}
 
                 {/* Upload PDF / PNG */}
-                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5">
+                <label
+                  data-tour="upload-drawing"
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5"
+                >
                   <Upload className="h-3.5 w-3.5 text-slate-500" />
                   Upload PDF / PNG
                   <input
@@ -1463,6 +1521,7 @@ export default function App() {
                 {/* Auto-Balloon CTA */}
                 <button
                   type="button"
+                  data-tour="auto-balloon"
                   disabled={!drawing || Boolean(busyMsg)}
                   onClick={runAutoBalloon}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 md:py-1.5"
@@ -1525,66 +1584,98 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  data-tour="export-excel"
                   onClick={() => handleExportExcel(false)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 md:py-1.5"
                 >
                   <FileSpreadsheet className="h-3.5 w-3.5" />
                   Export Excel (.xlsx)
                 </button>
+
+                <button
+                  type="button"
+                  onClick={startDemoTour}
+                  className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-2.5 py-2 text-xs font-semibold text-blue-700 transition-colors hover:bg-blue-100 md:py-1.5"
+                  title="Launch interactive step-by-step walkthrough"
+                >
+                  <PlayCircle className="h-3.5 w-3.5" />
+                  Demo
+                </button>
               </div>
 
+              {/* Centered Pull-Up Collapse Handle */}
               <button
                 type="button"
                 onClick={() => setEditBarOpen(false)}
                 aria-expanded={true}
                 aria-controls="upper-edit-bar"
-                title="Collapse upper edit bar"
-                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+                title="Click to collapse edit tools"
+                className="flex w-full items-center justify-center gap-1 border-t border-slate-100 bg-slate-50/70 py-1 text-[11px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
               >
                 <ChevronUp className="h-3.5 w-3.5" />
-                <span>Hide Tools</span>
               </button>
             </div>
           ) : (
-            <div className="flex items-center justify-between gap-2 px-3 py-1.5 md:px-4">
-              <div className="flex min-w-0 items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setEditBarOpen(true)}
-                  aria-expanded={false}
-                  aria-controls="upper-edit-bar"
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
-                >
-                  <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
-                  <span>Edit Tools</span>
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
-                </button>
-                {(selectedLocalFile || drawing?.fileName) && (
-                  <span className="truncate text-xs font-medium text-slate-500">
-                    {selectedLocalFile || drawing?.fileName}
-                  </span>
-                )}
+            /* Full-Width Clickable Top Bar with Centered Down Arrow */
+            <div
+              role="button"
+              tabIndex={0}
+              aria-expanded={false}
+              aria-controls="upper-edit-bar"
+              onClick={() => setEditBarOpen(true)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setEditBarOpen(true);
+                }
+              }}
+              title="Click anywhere on top to open Edit Tools"
+              className="grid w-full cursor-pointer grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 py-1.5 transition-colors hover:bg-slate-50 md:px-4"
+            >
+              {/* Left: Active Drawing Name */}
+              <div className="min-w-0 truncate text-left text-xs font-medium text-slate-500">
+                {selectedLocalFile || drawing?.fileName || ''}
               </div>
 
-              <div className="flex shrink-0 items-center gap-1.5">
+              {/* Center: Prominent Centered Arrow */}
+              <div className="inline-flex items-center gap-1.5 justify-self-center rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-700 shadow-2xs">
+                <SlidersHorizontal className="h-3 w-3 text-blue-600" />
+                <span>Edit Tools</span>
+                <ChevronDown className="h-3.5 w-3.5 text-blue-600" />
+              </div>
+
+              {/* Right: Status Pills + Quick Demo Button */}
+              <div className="flex shrink-0 items-center justify-end gap-1.5">
                 {busyMsg && (
-                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 sm:max-w-none sm:text-xs">
+                  <span className="inline-flex max-w-32 items-center gap-1 truncate rounded-full bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-blue-700 sm:max-w-none sm:text-xs">
                     <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
                     <span className="truncate">{busyMsg}</span>
                   </span>
                 )}
                 {toastMsg && !busyMsg && (
-                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 sm:max-w-none sm:text-xs">
+                  <span className="inline-flex max-w-32 items-center gap-1 truncate rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700 sm:max-w-none sm:text-xs">
                     <CheckCircle2 className="h-3 w-3 shrink-0" />
                     <span className="truncate">{toastMsg}</span>
                   </span>
                 )}
                 {errorMsg && (
-                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 sm:max-w-none sm:text-xs">
+                  <span className="inline-flex max-w-32 items-center gap-1 truncate rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 sm:max-w-none sm:text-xs">
                     <AlertCircle className="h-3 w-3 shrink-0" />
                     <span className="truncate">{errorMsg}</span>
                   </span>
                 )}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    startDemoTour();
+                  }}
+                  className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 transition-colors hover:bg-blue-100"
+                  title="Start interactive step-by-step demo"
+                >
+                  <PlayCircle className="h-3 w-3" />
+                  <span className="hidden sm:inline">Demo</span>
+                </button>
               </div>
             </div>
           )}
@@ -1592,7 +1683,10 @@ export default function App() {
 
         {/* Collapsible Mockup-Inspired Metadata Summary Card Strip */}
         <div className="shrink-0 px-2.5 pt-2 md:px-3 md:pt-3">
-          <div className="rounded-xl border border-slate-200/80 bg-white shadow-2xs">
+          <div
+            data-tour="metadata-bar"
+            className="rounded-xl border border-slate-200/80 bg-white shadow-2xs"
+          >
             {metadataOpen ? (
               <div
                 id="metadata-summary-bar"
@@ -1934,24 +2028,28 @@ export default function App() {
             {[
               {
                 id: 'drawing' as const,
+                tourId: 'mobile-step-drawing',
                 label: 'Drawing',
                 icon: Crosshair,
                 badge: numberedBalloonCount > 0 ? String(numberedBalloonCount) : undefined,
               },
               {
                 id: 'pfd' as const,
+                tourId: 'mobile-step-pfd',
                 label: 'Flow',
                 icon: GitBranch,
                 badge: processSteps.length > 0 ? String(processSteps.length) : undefined,
               },
               {
                 id: 'pfmea_cp' as const,
+                tourId: 'mobile-step-pfmea',
                 label: 'PFMEA',
                 icon: ShieldAlert,
                 badge: controlPlanRows.length > 0 ? String(controlPlanRows.length) : undefined,
               },
               {
                 id: 'package' as const,
+                tourId: 'mobile-step-package',
                 label: 'PPAP',
                 icon: FileCheck2,
               },
@@ -1962,6 +2060,7 @@ export default function App() {
                 <button
                   key={item.id}
                   type="button"
+                  data-tour={item.tourId}
                   onClick={() => {
                     setActiveTab(item.id);
                     setMobileMoreOpen(false);
@@ -2093,6 +2192,14 @@ export default function App() {
             <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
               <button
                 type="button"
+                onClick={startDemoTour}
+                className="col-span-2 inline-flex items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-3 py-2.5 text-xs font-semibold text-white shadow-xs"
+              >
+                <PlayCircle className="h-4 w-4" />
+                Start Interactive Guided Demo
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setEditBarOpen((v) => !v);
                   setMobileMoreOpen(false);
@@ -2217,6 +2324,15 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Interactive Step-by-Step Guided Demo */}
+      <GuidedDemoTour
+        open={demoOpen}
+        stepIndex={demoStep}
+        onStepChange={setDemoStep}
+        onClose={closeDemoTour}
+        onPrepareStep={handlePrepareDemoStep}
+      />
     </div>
   );
 }
