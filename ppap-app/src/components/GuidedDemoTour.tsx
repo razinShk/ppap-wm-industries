@@ -21,6 +21,13 @@ export interface DemoProgressState {
   mappedBalloonCount: number;
   pfmeaCount: number;
   controlPlanCount: number;
+  // Monotonic event counters so re-running the demo with existing data still auto-detects new actions
+  drawingLoadCount: number;
+  autoBalloonRunCount: number;
+  pfdLoadCount: number;
+  autoMapRunCount: number;
+  pfmeaGenCount: number;
+  exportCount: number;
 }
 
 export interface DemoStep {
@@ -33,8 +40,13 @@ export interface DemoStep {
   tab?: 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare';
   requireEditBar?: boolean;
   requireMetadata?: boolean;
-  autoAdvanceWhen?: (p: DemoProgressState) => boolean;
-  statusText?: (p: DemoProgressState) => { done: boolean; busy?: boolean; label: string } | null;
+  /** Returns true when the user completes this step's action relative to the snapshot taken when entering the step */
+  detectCompleted?: (current: DemoProgressState, baseline: DemoProgressState) => boolean;
+  completedBanner?: string;
+  statusText?: (
+    current: DemoProgressState,
+    baseline: DemoProgressState
+  ) => { done: boolean; busy?: boolean; label: string } | null;
 }
 
 export const DEMO_STEPS: DemoStep[] = [
@@ -44,53 +56,70 @@ export const DEMO_STEPS: DemoStep[] = [
     title: 'Step 1: Upload Your Drawing',
     actionHint: 'Click "Upload PDF / PNG" (or pick from DesignDrawing/)',
     description:
-      'Start by uploading an engineering drawing (PDF, PNG, or JPG). The demo stays right here with you and moves to the next step automatically once your drawing loads.',
+      'Upload an engineering drawing (PDF, PNG, or JPG). As soon as your drawing finishes loading, this guide will automatically move to Step 2 (Auto-Balloon AI).',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
-    autoAdvanceWhen: (p) => p.hasDrawing && !p.isBusy,
-    statusText: (p) =>
-      p.hasDrawing
-        ? { done: true, label: `Loaded: ${p.drawingName || 'Drawing ready'}` }
-        : { done: false, label: 'Waiting for drawing upload…' },
+    detectCompleted: (cur, base) =>
+      !cur.isBusy &&
+      cur.hasDrawing &&
+      (cur.drawingLoadCount > base.drawingLoadCount || (!base.hasDrawing && cur.hasDrawing)),
+    completedBanner: 'Drawing uploaded! Moving to Auto-Balloon AI…',
+    statusText: (cur, base) => {
+      if (cur.isBusy) return { done: false, busy: true, label: cur.busyMsg || 'Loading drawing…' };
+      const done =
+        cur.hasDrawing &&
+        (cur.drawingLoadCount > base.drawingLoadCount || (!base.hasDrawing && cur.hasDrawing));
+      if (done) {
+        return { done: true, label: `Uploaded: ${cur.drawingName || 'Drawing ready'} — advancing…` };
+      }
+      return { done: false, label: 'Waiting for you to upload or pick a drawing…' };
+    },
   },
   {
     id: 'auto-balloon',
     target: 'auto-balloon',
     title: 'Step 2: Run Auto-Balloon AI',
-    actionHint: 'Click "Auto-Balloon AI" to detect dimensions & place balloons',
+    actionHint: 'Click "Auto-Balloon AI" in the top bar',
     description:
-      'Click Auto-Balloon AI in the top bar. Stay right here while AI reads the drawing, detects every dimension & tolerance, and populates the Dimensional Result table.',
+      'Click Auto-Balloon AI now. This guide stays with you while AI scans the drawing, detects all dimensions & tolerances, and automatically moves on once the balloons appear.',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
-    autoAdvanceWhen: (p) => p.balloonCount > 0 && !p.isBusy,
-    statusText: (p) => {
-      if (p.isBusy) {
-        return { done: false, busy: true, label: p.busyMsg || 'Running Auto-Balloon AI…' };
+    detectCompleted: (cur, base) =>
+      !cur.isBusy &&
+      cur.balloonCount > 0 &&
+      (cur.autoBalloonRunCount > base.autoBalloonRunCount || (base.balloonCount === 0 && cur.balloonCount > 0)),
+    completedBanner: 'Auto-Balloon complete! Showing your results…',
+    statusText: (cur, base) => {
+      if (cur.isBusy) {
+        return { done: false, busy: true, label: cur.busyMsg || 'Running Auto-Balloon AI…' };
       }
-      if (p.balloonCount > 0) {
-        return { done: true, label: `Detected ${p.balloonCount} numbered dimensions!` };
+      const done =
+        cur.balloonCount > 0 &&
+        (cur.autoBalloonRunCount > base.autoBalloonRunCount || (base.balloonCount === 0 && cur.balloonCount > 0));
+      if (done) {
+        return { done: true, label: `Detected ${cur.balloonCount} dimensions — advancing…` };
       }
-      return { done: false, label: 'Click Auto-Balloon AI above to run' };
+      return { done: false, label: 'Click Auto-Balloon AI above to detect dimensions' };
     },
   },
   {
     id: 'review-balloons',
     target: 'drawing-workspace',
     title: 'Step 3: Review & Edit Balloons / Dimensional Result',
-    actionHint: 'Drag balloons, press Delete on keyboard to remove, or edit table rows',
+    actionHint: 'Edit anything you want — drag, Delete key, Full Screen, or edit table',
     description:
-      'Your ballooned drawing and Dimensional Result table are ready! Check every callout — you can drag balloons to reposition, click any balloon and press Delete on your keyboard to remove it, open Full Screen, or edit any spec/gauge in the table. Click Next when you are happy with it.',
+      'Your ballooned drawing and Dimensional Result table are ready! Drag balloons to move them, click a balloon and press Delete on your keyboard to remove it, use Full Screen to inspect closely, or edit any spec/gauge. Click Next when you are ready for Process Flow.',
     tab: 'drawing',
     requireEditBar: false,
     requireMetadata: true,
-    statusText: (p) => ({
-      done: p.balloonCount > 0,
+    statusText: (cur) => ({
+      done: cur.balloonCount > 0,
       label:
-        p.balloonCount > 0
-          ? `${p.balloonCount} balloons ready — edit anything or click Next`
-          : 'Review drawing & dimensional table, then click Next',
+        cur.balloonCount > 0
+          ? `${cur.balloonCount} balloons ready — make any edits, then click Next`
+          : 'Review drawing & table, then click Next',
     }),
   },
   {
@@ -98,36 +127,62 @@ export const DEMO_STEPS: DemoStep[] = [
     target: 'pfd-actions',
     mobileTarget: 'mobile-step-pfd',
     title: 'Step 4: Upload or Pick Process Flow (PFD)',
-    actionHint: 'Upload your PFD file or pick a WM Industries template',
+    actionHint: 'Upload a PFD file or choose a WM Industries Standard Template',
     description:
-      'Now load your manufacturing route: upload a Process Flow file (PDF/PNG/XLSX) or pick a Standard Template from the top bar. This automatically feeds PFMEA and Control Plan.',
+      'Load your manufacturing route by uploading a Process Flow file (PDF/PNG/XLSX) or picking a Standard Template. The demo automatically advances once operations are loaded.',
     tab: 'pfd',
     requireEditBar: false,
     requireMetadata: false,
-    autoAdvanceWhen: (p) => p.pfdStepCount > 0 && !p.isBusy,
-    statusText: (p) =>
-      p.pfdStepCount > 0
-        ? { done: true, label: `${p.pfdStepCount} process operations loaded!` }
-        : { done: false, label: 'Waiting for PFD template or upload…' },
+    detectCompleted: (cur, base) =>
+      !cur.isBusy &&
+      cur.pfdStepCount > 0 &&
+      (cur.pfdLoadCount > base.pfdLoadCount || (base.pfdStepCount === 0 && cur.pfdStepCount > 0)),
+    completedBanner: 'Process Flow loaded! Moving to Balloon Mapping…',
+    statusText: (cur, base) => {
+      if (cur.isBusy) return { done: false, busy: true, label: cur.busyMsg || 'Loading PFD…' };
+      const done =
+        cur.pfdStepCount > 0 &&
+        (cur.pfdLoadCount > base.pfdLoadCount || (base.pfdStepCount === 0 && cur.pfdStepCount > 0));
+      if (done) {
+        return { done: true, label: `${cur.pfdStepCount} operations loaded — advancing…` };
+      }
+      return { done: false, label: 'Waiting for PFD upload or template selection…' };
+    },
   },
   {
     id: 'map-balloons',
     target: 'pfd-automap',
     mobileTarget: 'mobile-step-pfd',
-    title: 'Step 5: Map Balloons to Operations',
-    actionHint: 'Click "Auto-Map AI" to link every balloon to its operation',
+    title: 'Step 5: Auto-Map Balloons to Operations',
+    actionHint: 'Click "Auto-Map AI" to assign every balloon to its machining op',
     description:
-      'Click Auto-Map AI (or select operations manually on the right) so every ballooned dimension is assigned to the exact machining operation that produces it.',
+      'Click Auto-Map AI (or assign operations manually) to link each dimension to its manufacturing step. The guide automatically advances once mapping finishes.',
     tab: 'pfd',
     requireEditBar: false,
     requireMetadata: false,
-    autoAdvanceWhen: (p) => p.balloonCount > 0 && p.mappedBalloonCount >= p.balloonCount && !p.isBusy,
-    statusText: (p) => {
-      if (p.isBusy) return { done: false, busy: true, label: p.busyMsg || 'Mapping balloons…' };
-      const allMapped = p.balloonCount > 0 && p.mappedBalloonCount >= p.balloonCount;
+    detectCompleted: (cur, base) =>
+      !cur.isBusy &&
+      (cur.autoMapRunCount > base.autoMapRunCount ||
+        (cur.balloonCount > 0 &&
+          cur.mappedBalloonCount >= cur.balloonCount &&
+          base.mappedBalloonCount < cur.balloonCount)),
+    completedBanner: 'Balloons mapped! Moving to PFMEA & Control Plan…',
+    statusText: (cur, base) => {
+      if (cur.isBusy) return { done: false, busy: true, label: cur.busyMsg || 'Mapping balloons…' };
+      const done =
+        cur.autoMapRunCount > base.autoMapRunCount ||
+        (cur.balloonCount > 0 &&
+          cur.mappedBalloonCount >= cur.balloonCount &&
+          base.mappedBalloonCount < cur.balloonCount);
+      if (done) {
+        return {
+          done: true,
+          label: `${cur.mappedBalloonCount}/${cur.balloonCount} balloons mapped — advancing…`,
+        };
+      }
       return {
-        done: allMapped,
-        label: `${p.mappedBalloonCount} / ${p.balloonCount} balloons mapped to operations`,
+        done: false,
+        label: `${cur.mappedBalloonCount} / ${cur.balloonCount} balloons mapped — click Auto-Map AI`,
       };
     },
   },
@@ -138,18 +193,28 @@ export const DEMO_STEPS: DemoStep[] = [
     title: 'Step 6: Generate PFMEA & Control Plan',
     actionHint: 'Click "Auto-Generate PFMEA & CP (Instant)" or "Tailor PFMEA with AI"',
     description:
-      'Generate your PFMEA and Control Plan from the mapped operations and WM Industries Knowledge Base. Switch between PFMEA and Control Plan tabs to edit any row.',
+      'Generate your PFMEA and Control Plan from the mapped operations. The guide automatically moves forward once your PFMEA & Control Plan rows are created.',
     tab: 'pfmea_cp',
     requireEditBar: false,
     requireMetadata: false,
-    statusText: (p) => {
-      if (p.isBusy) return { done: false, busy: true, label: p.busyMsg || 'Generating PFMEA…' };
-      const ready = p.pfmeaCount > 0 && p.controlPlanCount > 0;
+    detectCompleted: (cur, base) =>
+      !cur.isBusy &&
+      cur.pfmeaGenCount > base.pfmeaGenCount &&
+      (cur.pfmeaCount > 0 || cur.controlPlanCount > 0),
+    completedBanner: 'PFMEA & Control Plan generated! Moving to Complete PPAP…',
+    statusText: (cur, base) => {
+      if (cur.isBusy) return { done: false, busy: true, label: cur.busyMsg || 'Generating PFMEA…' };
+      const done =
+        cur.pfmeaGenCount > base.pfmeaGenCount && (cur.pfmeaCount > 0 || cur.controlPlanCount > 0);
+      if (done) {
+        return {
+          done: true,
+          label: `${cur.pfmeaCount} PFMEA & ${cur.controlPlanCount} Control Plan rows — advancing…`,
+        };
+      }
       return {
-        done: ready,
-        label: ready
-          ? `${p.pfmeaCount} PFMEA & ${p.controlPlanCount} Control Plan rows ready`
-          : 'Click Auto-Generate or Tailor with AI above',
+        done: false,
+        label: 'Click Auto-Generate PFMEA & CP (Instant) or Tailor with AI',
       };
     },
   },
@@ -158,9 +223,9 @@ export const DEMO_STEPS: DemoStep[] = [
     target: 'step-package',
     mobileTarget: 'mobile-step-package',
     title: 'Step 7: Review Complete PPAP (PSW / SPC / MSA)',
-    actionHint: 'Verify PSW, SPC, MSA, Packaging & PPAP Index',
+    actionHint: 'Verify PSW, SPC, MSA, Packaging & PPAP Index, then click Next',
     description:
-      'Review your Part Submission Warrant (PSW), SPC Cp/Cpk capability, MSA Gage R&R, and Packaging details. Update any fields if needed, then click Next to export.',
+      'Review your Part Submission Warrant (PSW), SPC Cp/Cpk capability, MSA Gage R&R, and Packaging sheet. Edit any fields if needed, then click Next to export.',
     tab: 'package',
     requireEditBar: false,
     requireMetadata: false,
@@ -168,13 +233,19 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'export-excel',
     target: 'export-excel',
-    title: 'Step 8: Save & Export Complete PPAP (.xlsx)',
+    title: 'Step 8: Export Complete PPAP Excel (.xlsx)',
     actionHint: 'Click "Export Excel (.xlsx)" to download your full PPAP workbook',
     description:
-      'You are done! Click Export Excel (.xlsx) to download the complete multi-sheet Level-3 PPAP workbook, or export Ballooned PDF / PNG and Save to History.',
+      'Click Export Excel (.xlsx) in the top bar to download your complete multi-sheet Level-3 PPAP workbook. The demo finishes automatically once exported!',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
+    detectCompleted: (cur, base) => cur.exportCount > base.exportCount,
+    completedBanner: 'PPAP Excel exported! Demo complete!',
+    statusText: (cur, base) =>
+      cur.exportCount > base.exportCount
+        ? { done: true, label: 'PPAP Excel exported! Finishing demo…' }
+        : { done: false, label: 'Click Export Excel (.xlsx) above to complete' },
   },
 ];
 
@@ -204,35 +275,36 @@ export const GuidedDemoTour: React.FC<Props> = ({
 }) => {
   const [rect, setRect] = useState<Rect | null>(null);
   const [minimized, setMinimized] = useState(false);
+  const baselineRef = useRef<DemoProgressState>(progress);
   const autoAdvancedStepRef = useRef<number | null>(null);
-  const enteredWithDoneRef = useRef<boolean>(false);
 
   const step = DEMO_STEPS[stepIndex];
 
-  // Prepare UI state when entering a new step
+  // Snapshot progress baseline & prepare UI state when entering a new step
   useEffect(() => {
     if (!open || !step) return;
+    baselineRef.current = { ...progress };
     autoAdvancedStepRef.current = null;
-    enteredWithDoneRef.current = Boolean(step.autoAdvanceWhen?.(progress));
     onPrepareStep(step);
   }, [open, stepIndex]);
 
-  // Auto-advance when the user completes an action during the step
+  // Auto-detect step completion and smoothly advance
   useEffect(() => {
-    if (!open || !step || !step.autoAdvanceWhen) return;
-    if (enteredWithDoneRef.current) return; // Don't auto-skip if already satisfied before entering
+    if (!open || !step || !step.detectCompleted) return;
     if (autoAdvancedStepRef.current === stepIndex) return;
 
-    if (step.autoAdvanceWhen(progress)) {
+    if (step.detectCompleted(progress, baselineRef.current)) {
       autoAdvancedStepRef.current = stepIndex;
       const timer = window.setTimeout(() => {
         if (stepIndex < DEMO_STEPS.length - 1) {
           onStepChange(stepIndex + 1);
+        } else {
+          onClose();
         }
-      }, 900);
+      }, 1000);
       return () => window.clearTimeout(timer);
     }
-  }, [open, stepIndex, step, progress, onStepChange]);
+  }, [open, stepIndex, step, progress, onStepChange, onClose]);
 
   // Measure target element for non-blocking highlight ring
   useLayoutEffect(() => {
@@ -279,13 +351,22 @@ export const GuidedDemoTour: React.FC<Props> = ({
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [open, stepIndex, step, progress.hasDrawing, progress.balloonCount, progress.pfdStepCount]);
+  }, [
+    open,
+    stepIndex,
+    step,
+    progress.hasDrawing,
+    progress.balloonCount,
+    progress.pfdStepCount,
+    progress.drawingLoadCount,
+    progress.autoBalloonRunCount,
+  ]);
 
   if (!open || !step) return null;
 
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === DEMO_STEPS.length - 1;
-  const status = step.statusText ? step.statusText(progress) : null;
+  const status = step.statusText ? step.statusText(progress, baselineRef.current) : null;
 
   return (
     <>
@@ -310,7 +391,7 @@ export const GuidedDemoTour: React.FC<Props> = ({
       <aside
         role="region"
         aria-label="Interactive PPAP Guided Demo"
-        className="fixed right-3 bottom-[72px] left-3 z-[65] sm:left-auto sm:w-[370px] md:right-5 md:bottom-5"
+        className="fixed right-3 bottom-[72px] left-3 z-[65] sm:left-auto sm:w-[375px] md:right-5 md:bottom-5"
       >
         <div className="overflow-hidden rounded-2xl border border-blue-200 bg-white shadow-2xl">
           {/* Compact Top Header */}

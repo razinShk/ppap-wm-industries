@@ -221,6 +221,14 @@ export default function App() {
     }
   });
   const [demoStep, setDemoStep] = useState(0);
+  const [demoEvents, setDemoEvents] = useState({
+    drawingLoadCount: 0,
+    autoBalloonRunCount: 0,
+    pfdLoadCount: 0,
+    autoMapRunCount: 0,
+    pfmeaGenCount: 0,
+    exportCount: 0,
+  });
 
   function startDemoTour() {
     setMobileMoreOpen(false);
@@ -421,6 +429,7 @@ export default function App() {
     try {
       const rendered = await renderDrawingFile(file, fileName);
       setDrawing(rendered);
+      setDemoEvents((ev) => ({ ...ev, drawingLoadCount: ev.drawingLoadCount + 1 }));
       setSavedId(null);
       setBalloons(createDefaultVisualRows());
       setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
@@ -586,6 +595,7 @@ export default function App() {
           ? generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, mergedHeader)
           : []
       );
+      setDemoEvents((ev) => ({ ...ev, autoBalloonRunCount: ev.autoBalloonRunCount + 1 }));
       showToast(`Auto-ballooned ${placedItems.length} dimensions!`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Auto-ballooning failed');
@@ -803,6 +813,9 @@ export default function App() {
 
   function handleChangeProcessSteps(nextSteps: ProcessFlowStep[]) {
     setProcessSteps(nextSteps);
+    if (nextSteps.length > 0) {
+      setDemoEvents((ev) => ({ ...ev, pfdLoadCount: ev.pfdLoadCount + 1 }));
+    }
     const validOps = new Set(nextSteps.map((s) => String(s.step)));
     const anchors = deterministicPfdAnchors(nextSteps, balloons);
 
@@ -836,6 +849,7 @@ export default function App() {
       b.id === balloonId ? { ...b, operationNo, operationName } : b
     );
     setBalloons(nextBalloons);
+    setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
     if (processSteps.length > 0) {
       setControlPlanRows(
         generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
@@ -985,6 +999,7 @@ export default function App() {
     });
 
     setBalloons(nextBalloons);
+    setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
     if (processSteps.length > 0) {
       setControlPlanRows(
         generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
@@ -1249,6 +1264,7 @@ export default function App() {
         completeMode: forceComplete,
       }
     );
+    setDemoEvents((ev) => ({ ...ev, exportCount: ev.exportCount + 1 }));
     showToast(
       savedPath
         ? `Exported ${fileName} (${sheetCount} sheets) & saved to outputs/`
@@ -1986,8 +2002,14 @@ export default function App() {
             pfmeaRows={pfmeaRows}
             controlPlanRows={controlPlanRows}
             aiBusy={pfmeaAiBusy}
-            onChangePfmea={setPfmeaRows}
-            onChangeControlPlan={setControlPlanRows}
+            onChangePfmea={(rows) => {
+              setPfmeaRows(rows);
+              if (rows.length > 0) setDemoEvents((ev) => ({ ...ev, pfmeaGenCount: ev.pfmeaGenCount + 1 }));
+            }}
+            onChangeControlPlan={(rows) => {
+              setControlPlanRows(rows);
+              if (rows.length > 0) setDemoEvents((ev) => ({ ...ev, pfmeaGenCount: ev.pfmeaGenCount + 1 }));
+            }}
             onRunAiPfmea={handleRunAiPfmea}
             onToast={showToast}
             onError={(msg) => setErrorMsg(msg)}
@@ -2367,6 +2389,7 @@ export default function App() {
           mappedBalloonCount: balloons.filter((b) => !b.isVisual && Boolean(b.operationNo)).length,
           pfmeaCount: pfmeaRows.length,
           controlPlanCount: controlPlanRows.length,
+          ...demoEvents,
         }}
         onStepChange={setDemoStep}
         onClose={closeDemoTour}
