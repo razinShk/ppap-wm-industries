@@ -642,6 +642,31 @@ export default function App() {
     }
   }
 
+  // Delete selected balloon when user presses Delete / Backspace on keyboard
+  useEffect(() => {
+    if (activeTab !== 'drawing' || !selectedId) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const targetBalloon = balloons.find((b) => b.id === selectedId);
+      if (!targetBalloon) return;
+      e.preventDefault();
+      handleDeleteBalloon(selectedId);
+      showToast(`Deleted Balloon #${targetBalloon.balloonNo}`);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, selectedId, balloons, processSteps, controlPlanRows, toolingLibrary, header]);
+
   function handleAddBalloonAt(xNorm: number, yNorm: number) {
     const newItem: BalloonItem = {
       id: crypto.randomUUID(),
@@ -1863,7 +1888,10 @@ export default function App() {
 
         {/* Main Workspace */}
       {activeTab === 'drawing' && (
-        <main className="flex min-h-0 flex-1 flex-col gap-2 p-2.5 md:p-3 lg:grid lg:grid-cols-12 lg:gap-3">
+        <main
+          data-tour="drawing-workspace"
+          className="flex min-h-0 flex-1 flex-col gap-2 p-2.5 md:p-3 lg:grid lg:grid-cols-12 lg:gap-3"
+        >
           {/* Mobile / Tablet Drawing vs Table Switcher */}
           <div className="flex shrink-0 items-center rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs lg:hidden">
             <button
@@ -2329,6 +2357,17 @@ export default function App() {
       <GuidedDemoTour
         open={demoOpen}
         stepIndex={demoStep}
+        progress={{
+          hasDrawing: Boolean(drawing),
+          drawingName: selectedLocalFile || drawing?.fileName || '',
+          isBusy: Boolean(busyMsg) || pfmeaAiBusy,
+          busyMsg: busyMsg || (pfmeaAiBusy ? 'Generating PFMEA with AI…' : null),
+          balloonCount: numberedBalloonCount,
+          pfdStepCount: processSteps.length,
+          mappedBalloonCount: balloons.filter((b) => !b.isVisual && Boolean(b.operationNo)).length,
+          pfmeaCount: pfmeaRows.length,
+          controlPlanCount: controlPlanRows.length,
+        }}
         onStepChange={setDemoStep}
         onClose={closeDemoTour}
         onPrepareStep={handlePrepareDemoStep}

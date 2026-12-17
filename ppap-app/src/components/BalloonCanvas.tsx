@@ -1,8 +1,9 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ZoomIn,
   ZoomOut,
   Maximize2,
+  Minimize2,
   PlusCircle,
   Eye,
   EyeOff,
@@ -41,7 +42,17 @@ export const BalloonCanvas: React.FC<Props> = ({
   );
   const [showBoxes, setShowBoxes] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [isFullScreen, setIsFullScreen] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
+
+  useEffect(() => {
+    if (!isFullScreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsFullScreen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullScreen]);
 
   const numbered = balloons.filter((b) => !b.isVisual && b.balloonX != null && b.balloonY != null);
 
@@ -92,7 +103,13 @@ export const BalloonCanvas: React.FC<Props> = ({
   const radius = Math.max(12, Math.min(18, viewH * 0.019));
 
   return (
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs">
+    <div
+      className={
+        isFullScreen
+          ? 'fixed inset-0 z-50 flex flex-col overflow-hidden bg-slate-100'
+          : 'flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs'
+      }
+    >
       {/* Collapsible Canvas Toolbar */}
       <div className="border-b border-slate-200 bg-white">
         {toolsOpen ? (
@@ -106,9 +123,14 @@ export const BalloonCanvas: React.FC<Props> = ({
               >
                 <ZoomOut className="h-3.5 w-3.5" />
               </button>
-              <span className="min-w-11 text-center text-xs font-semibold text-slate-600">
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="min-w-11 rounded px-1 py-0.5 text-center text-xs font-semibold text-slate-600 hover:bg-slate-100"
+                title="Click to reset zoom to 100%"
+              >
                 {Math.round(zoom * 100)}%
-              </span>
+              </button>
               <button
                 type="button"
                 onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
@@ -119,12 +141,25 @@ export const BalloonCanvas: React.FC<Props> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setZoom(1)}
-                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-                title="Reset zoom"
+                onClick={() => setIsFullScreen((fs) => !fs)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold transition-colors ${
+                  isFullScreen
+                    ? 'border-blue-600 bg-blue-600 text-white hover:bg-blue-700'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+                title={isFullScreen ? 'Exit full screen (Esc)' : 'Open drawing in full screen'}
               >
-                <Maximize2 className="h-3.5 w-3.5" />
-                Fit
+                {isFullScreen ? (
+                  <>
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    Exit Full Screen
+                  </>
+                ) : (
+                  <>
+                    <Maximize2 className="h-3.5 w-3.5" />
+                    Full Screen
+                  </>
+                )}
               </button>
 
               <div className="mx-1 hidden h-4 w-px bg-slate-200 sm:block" />
@@ -206,7 +241,22 @@ export const BalloonCanvas: React.FC<Props> = ({
               <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
             </button>
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-semibold text-slate-500">{Math.round(zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setIsFullScreen((fs) => !fs)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs font-semibold ${
+                  isFullScreen
+                    ? 'border-blue-600 bg-blue-600 text-white'
+                    : 'border-slate-200 bg-white text-slate-700'
+                }`}
+                title={isFullScreen ? 'Exit full screen' : 'Full screen'}
+              >
+                {isFullScreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setAddMode((v) => !v)}

@@ -217,7 +217,10 @@ export const ProcessFlowPanel: React.FC<Props> = ({
   return (
     <div className="flex h-full flex-col gap-2.5 p-2.5 md:gap-3 md:p-3">
       {/* Collapsible Top Action Strip */}
-      <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-2xs">
+      <div
+        data-tour="pfd-actions"
+        className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-2xs"
+      >
         {actionsOpen ? (
           <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 md:px-4">
             <div className="flex flex-wrap items-center gap-2">
@@ -314,6 +317,7 @@ export const ProcessFlowPanel: React.FC<Props> = ({
 
               <button
                 type="button"
+                data-tour="pfd-automap"
                 disabled={Boolean(busy) || steps.length === 0 || numberedBalloons.length === 0}
                 onClick={handleAutoMap}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"

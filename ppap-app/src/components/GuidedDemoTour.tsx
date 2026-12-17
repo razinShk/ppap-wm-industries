@@ -1,122 +1,177 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Loader2,
   PlayCircle,
   Sparkles,
   X,
 } from 'lucide-react';
 
+export interface DemoProgressState {
+  hasDrawing: boolean;
+  drawingName: string;
+  isBusy: boolean;
+  busyMsg: string | null;
+  balloonCount: number;
+  pfdStepCount: number;
+  mappedBalloonCount: number;
+  pfmeaCount: number;
+  controlPlanCount: number;
+}
+
 export interface DemoStep {
   id: string;
   target: string; // matches [data-tour="<target>"]
-  mobileTarget?: string; // optional fallback target on < 768px
+  mobileTarget?: string;
   title: string;
-  actionHint: string; // short "Click this..." instruction
+  actionHint: string;
   description: string;
   tab?: 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare';
   requireEditBar?: boolean;
   requireMetadata?: boolean;
+  autoAdvanceWhen?: (p: DemoProgressState) => boolean;
+  statusText?: (p: DemoProgressState) => { done: boolean; busy?: boolean; label: string } | null;
 }
 
 export const DEMO_STEPS: DemoStep[] = [
   {
-    id: 'edit-bar',
-    target: 'edit-bar-area',
-    title: '1. Collapsible Edit Bar',
-    actionHint: 'Click anywhere on the top bar to open or close tools',
-    description:
-      'All drawing upload, AI auto-ballooning, save, history, and export controls live in this collapsible top bar. Click anywhere along the top handle or the center arrow whenever you need more workspace.',
-    tab: 'drawing',
-    requireEditBar: false,
-  },
-  {
-    id: 'upload',
+    id: 'upload-drawing',
     target: 'upload-drawing',
-    title: '2. Upload or Pick a Drawing',
-    actionHint: 'Click "Upload PDF / PNG" or choose a sample drawing',
+    title: 'Step 1: Upload Your Drawing',
+    actionHint: 'Click "Upload PDF / PNG" (or pick from DesignDrawing/)',
     description:
-      'Start every PPAP by uploading an engineering drawing (PDF, PNG, or JPG) or picking a file from your DesignDrawing folder.',
+      'Start by uploading an engineering drawing (PDF, PNG, or JPG). The demo stays right here with you and moves to the next step automatically once your drawing loads.',
     tab: 'drawing',
     requireEditBar: true,
+    requireMetadata: false,
+    autoAdvanceWhen: (p) => p.hasDrawing && !p.isBusy,
+    statusText: (p) =>
+      p.hasDrawing
+        ? { done: true, label: `Loaded: ${p.drawingName || 'Drawing ready'}` }
+        : { done: false, label: 'Waiting for drawing upload…' },
   },
   {
     id: 'auto-balloon',
     target: 'auto-balloon',
-    title: '3. Run Auto-Balloon AI',
-    actionHint: 'Choose Single Pass / Deep Scan, then click "Auto-Balloon AI"',
+    title: 'Step 2: Run Auto-Balloon AI',
+    actionHint: 'Click "Auto-Balloon AI" to detect dimensions & place balloons',
     description:
-      'The AI detects every dimension, GD&T tolerance, and title-block field, then places collision-free numbered balloons on your drawing and fills the Dimensional Result table automatically.',
+      'Click Auto-Balloon AI in the top bar. Stay right here while AI reads the drawing, detects every dimension & tolerance, and populates the Dimensional Result table.',
     tab: 'drawing',
     requireEditBar: true,
+    requireMetadata: false,
+    autoAdvanceWhen: (p) => p.balloonCount > 0 && !p.isBusy,
+    statusText: (p) => {
+      if (p.isBusy) {
+        return { done: false, busy: true, label: p.busyMsg || 'Running Auto-Balloon AI…' };
+      }
+      if (p.balloonCount > 0) {
+        return { done: true, label: `Detected ${p.balloonCount} numbered dimensions!` };
+      }
+      return { done: false, label: 'Click Auto-Balloon AI above to run' };
+    },
   },
   {
-    id: 'metadata',
-    target: 'metadata-bar',
-    title: '4. Verify Part Info & General Tolerance',
-    actionHint: 'Check Part No., Part Name, Rev., and toggle General Tol',
+    id: 'review-balloons',
+    target: 'drawing-workspace',
+    title: 'Step 3: Review & Edit Balloons / Dimensional Result',
+    actionHint: 'Drag balloons, press Delete on keyboard to remove, or edit table rows',
     description:
-      'Review the auto-extracted header details here. Toggle the green General Tol pill to automatically apply standard ± tolerances to untoleranced dimensions.',
+      'Your ballooned drawing and Dimensional Result table are ready! Check every callout — you can drag balloons to reposition, click any balloon and press Delete on your keyboard to remove it, open Full Screen, or edit any spec/gauge in the table. Click Next when you are happy with it.',
     tab: 'drawing',
     requireEditBar: false,
     requireMetadata: true,
+    statusText: (p) => ({
+      done: p.balloonCount > 0,
+      label:
+        p.balloonCount > 0
+          ? `${p.balloonCount} balloons ready — edit anything or click Next`
+          : 'Review drawing & dimensional table, then click Next',
+    }),
   },
   {
-    id: 'drawing-workspace',
-    target: 'step-drawing',
-    mobileTarget: 'mobile-step-drawing',
-    title: '5. Step 1 — Drawing & Dimensional Table',
-    actionHint: 'Drag balloons on the drawing & edit rows in the table',
-    description:
-      'Click any balloon to highlight its row, drag balloons to reposition them, or tap "Add Balloon" to place a manual callout. All edits sync live across the entire PPAP.',
-    tab: 'drawing',
-    requireEditBar: false,
-    requireMetadata: false,
-  },
-  {
-    id: 'pfd',
-    target: 'step-pfd',
+    id: 'upload-pfd',
+    target: 'pfd-actions',
     mobileTarget: 'mobile-step-pfd',
-    title: '6. Step 2 — Process Flow & Op Mapping',
-    actionHint: 'Load a PFD template, then click "Auto-Map AI"',
+    title: 'Step 4: Upload or Pick Process Flow (PFD)',
+    actionHint: 'Upload your PFD file or pick a WM Industries template',
     description:
-      'Choose a WM Industries Process Flow template (or upload your own PFD), then run Auto-Map AI to link every ballooned dimension to the exact CNC/machining operation that produces it.',
+      'Now load your manufacturing route: upload a Process Flow file (PDF/PNG/XLSX) or pick a Standard Template from the top bar. This automatically feeds PFMEA and Control Plan.',
     tab: 'pfd',
     requireEditBar: false,
     requireMetadata: false,
+    autoAdvanceWhen: (p) => p.pfdStepCount > 0 && !p.isBusy,
+    statusText: (p) =>
+      p.pfdStepCount > 0
+        ? { done: true, label: `${p.pfdStepCount} process operations loaded!` }
+        : { done: false, label: 'Waiting for PFD template or upload…' },
   },
   {
-    id: 'pfmea',
-    target: 'step-pfmea',
-    mobileTarget: 'mobile-step-pfmea',
-    title: '7. Step 3 — PFMEA & Control Plan',
-    actionHint: 'Click "Auto-Generate PFMEA & CP" or "Tailor PFMEA with AI"',
+    id: 'map-balloons',
+    target: 'pfd-automap',
+    mobileTarget: 'mobile-step-pfd',
+    title: 'Step 5: Map Balloons to Operations',
+    actionHint: 'Click "Auto-Map AI" to link every balloon to its operation',
     description:
-      'Instantly cascade your Process Flow and mapped balloons into a complete PFMEA and Control Plan with gauges, sample sizes, and reaction plans—then fine-tune any row directly.',
+      'Click Auto-Map AI (or select operations manually on the right) so every ballooned dimension is assigned to the exact machining operation that produces it.',
+    tab: 'pfd',
+    requireEditBar: false,
+    requireMetadata: false,
+    autoAdvanceWhen: (p) => p.balloonCount > 0 && p.mappedBalloonCount >= p.balloonCount && !p.isBusy,
+    statusText: (p) => {
+      if (p.isBusy) return { done: false, busy: true, label: p.busyMsg || 'Mapping balloons…' };
+      const allMapped = p.balloonCount > 0 && p.mappedBalloonCount >= p.balloonCount;
+      return {
+        done: allMapped,
+        label: `${p.mappedBalloonCount} / ${p.balloonCount} balloons mapped to operations`,
+      };
+    },
+  },
+  {
+    id: 'pfmea-cp',
+    target: 'pfmea-generate',
+    mobileTarget: 'mobile-step-pfmea',
+    title: 'Step 6: Generate PFMEA & Control Plan',
+    actionHint: 'Click "Auto-Generate PFMEA & CP (Instant)" or "Tailor PFMEA with AI"',
+    description:
+      'Generate your PFMEA and Control Plan from the mapped operations and WM Industries Knowledge Base. Switch between PFMEA and Control Plan tabs to edit any row.',
     tab: 'pfmea_cp',
     requireEditBar: false,
     requireMetadata: false,
+    statusText: (p) => {
+      if (p.isBusy) return { done: false, busy: true, label: p.busyMsg || 'Generating PFMEA…' };
+      const ready = p.pfmeaCount > 0 && p.controlPlanCount > 0;
+      return {
+        done: ready,
+        label: ready
+          ? `${p.pfmeaCount} PFMEA & ${p.controlPlanCount} Control Plan rows ready`
+          : 'Click Auto-Generate or Tailor with AI above',
+      };
+    },
   },
   {
-    id: 'package',
+    id: 'complete-ppap',
     target: 'step-package',
     mobileTarget: 'mobile-step-package',
-    title: '8. Step 4 — Complete PPAP Package',
-    actionHint: 'Review PSW, SPC, MSA, Packaging & PPAP Index',
+    title: 'Step 7: Review Complete PPAP (PSW / SPC / MSA)',
+    actionHint: 'Verify PSW, SPC, MSA, Packaging & PPAP Index',
     description:
-      'Verify your Part Submission Warrant (PSW), SPC Cp/Cpk studies, MSA Gage R&R, and Packaging sheet before final sign-off.',
+      'Review your Part Submission Warrant (PSW), SPC Cp/Cpk capability, MSA Gage R&R, and Packaging details. Update any fields if needed, then click Next to export.',
     tab: 'package',
     requireEditBar: false,
     requireMetadata: false,
   },
   {
-    id: 'export',
+    id: 'export-excel',
     target: 'export-excel',
-    title: '9. Save & Export Complete Excel (.xlsx)',
-    actionHint: 'Click "Export Excel (.xlsx)" to download your PPAP',
+    title: 'Step 8: Save & Export Complete PPAP (.xlsx)',
+    actionHint: 'Click "Export Excel (.xlsx)" to download your full PPAP workbook',
     description:
-      'Download the formatted multi-sheet Excel PPAP workbook, ballooned PDF, or PNG anytime. Use "Save" and "History" to keep and restore previous parts.',
+      'You are done! Click Export Excel (.xlsx) to download the complete multi-sheet Level-3 PPAP workbook, or export Ballooned PDF / PNG and Save to History.',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
@@ -126,6 +181,7 @@ export const DEMO_STEPS: DemoStep[] = [
 interface Props {
   open: boolean;
   stepIndex: number;
+  progress: DemoProgressState;
   onStepChange: (nextIndex: number) => void;
   onClose: () => void;
   onPrepareStep: (step: DemoStep) => void;
@@ -141,30 +197,50 @@ interface Rect {
 export const GuidedDemoTour: React.FC<Props> = ({
   open,
   stepIndex,
+  progress,
   onStepChange,
   onClose,
   onPrepareStep,
 }) => {
   const [rect, setRect] = useState<Rect | null>(null);
-  const [viewport, setViewport] = useState({ w: 1200, h: 800 });
+  const [minimized, setMinimized] = useState(false);
+  const autoAdvancedStepRef = useRef<number | null>(null);
+  const enteredWithDoneRef = useRef<boolean>(false);
 
   const step = DEMO_STEPS[stepIndex];
 
-  // Prepare UI state (switch tab / open edit bar / open metadata) whenever step changes
+  // Prepare UI state when entering a new step
   useEffect(() => {
     if (!open || !step) return;
+    autoAdvancedStepRef.current = null;
+    enteredWithDoneRef.current = Boolean(step.autoAdvanceWhen?.(progress));
     onPrepareStep(step);
   }, [open, stepIndex]);
 
-  // Measure target element after UI settles + on resize/scroll
+  // Auto-advance when the user completes an action during the step
+  useEffect(() => {
+    if (!open || !step || !step.autoAdvanceWhen) return;
+    if (enteredWithDoneRef.current) return; // Don't auto-skip if already satisfied before entering
+    if (autoAdvancedStepRef.current === stepIndex) return;
+
+    if (step.autoAdvanceWhen(progress)) {
+      autoAdvancedStepRef.current = stepIndex;
+      const timer = window.setTimeout(() => {
+        if (stepIndex < DEMO_STEPS.length - 1) {
+          onStepChange(stepIndex + 1);
+        }
+      }, 900);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, stepIndex, step, progress, onStepChange]);
+
+  // Measure target element for non-blocking highlight ring
   useLayoutEffect(() => {
     if (!open || !step) return;
 
     const measure = () => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      setViewport({ w: vw, h: vh });
-
       const isMobile = vw < 768;
       const selector =
         isMobile && step.mobileTarget
@@ -179,12 +255,12 @@ export const GuidedDemoTour: React.FC<Props> = ({
       if (el) {
         const r = el.getBoundingClientRect();
         if (r.width > 0 && r.height > 0) {
-          const pad = 6;
+          const pad = 4;
           setRect({
-            top: Math.max(4, r.top - pad),
-            left: Math.max(4, r.left - pad),
-            width: Math.min(vw - 8, r.width + pad * 2),
-            height: Math.min(vh - 8, r.height + pad * 2),
+            top: Math.max(2, r.top - pad),
+            left: Math.max(2, r.left - pad),
+            width: Math.min(vw - 4, r.width + pad * 2),
+            height: Math.min(vh - 4, r.height + pad * 2),
           });
           return;
         }
@@ -192,8 +268,8 @@ export const GuidedDemoTour: React.FC<Props> = ({
       setRect(null);
     };
 
-    const t1 = window.setTimeout(measure, 60);
-    const t2 = window.setTimeout(measure, 240);
+    const t1 = window.setTimeout(measure, 80);
+    const t2 = window.setTimeout(measure, 300);
     window.addEventListener('resize', measure);
     window.addEventListener('scroll', measure, true);
 
@@ -203,189 +279,156 @@ export const GuidedDemoTour: React.FC<Props> = ({
       window.removeEventListener('resize', measure);
       window.removeEventListener('scroll', measure, true);
     };
-  }, [open, stepIndex, step]);
-
-  // Keyboard shortcuts
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
-      } else if (e.key === 'ArrowRight') {
-        if (stepIndex < DEMO_STEPS.length - 1) onStepChange(stepIndex + 1);
-        else onClose();
-      } else if (e.key === 'ArrowLeft') {
-        if (stepIndex > 0) onStepChange(stepIndex - 1);
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, stepIndex, onStepChange, onClose]);
+  }, [open, stepIndex, step, progress.hasDrawing, progress.balloonCount, progress.pfdStepCount]);
 
   if (!open || !step) return null;
 
   const isFirst = stepIndex === 0;
   const isLast = stepIndex === DEMO_STEPS.length - 1;
-  const isMobile = viewport.w < 768;
-
-  // Compute smart card placement on desktop so it never covers the spotlighted target
-  let cardStyle: React.CSSProperties = {};
-  if (isMobile) {
-    // On mobile, dock cleanly above the bottom nav (or near top if target is in the bottom nav)
-    const targetNearBottom = rect && rect.top > viewport.h * 0.6;
-    cardStyle = targetNearBottom
-      ? { top: 16, left: 12, right: 12 }
-      : { bottom: 76, left: 12, right: 12 };
-  } else if (rect) {
-    const cardW = 360;
-    const cardH = 235;
-    const spaceBelow = viewport.h - (rect.top + rect.height);
-    const spaceRight = viewport.w - (rect.left + rect.width);
-
-    if (spaceBelow >= cardH + 20) {
-      cardStyle = {
-        top: rect.top + rect.height + 14,
-        left: Math.max(16, Math.min(viewport.w - cardW - 16, rect.left)),
-        width: cardW,
-      };
-    } else if (spaceRight >= cardW + 24) {
-      cardStyle = {
-        top: Math.max(16, Math.min(viewport.h - cardH - 16, rect.top)),
-        left: rect.left + rect.width + 16,
-        width: cardW,
-      };
-    } else {
-      cardStyle = {
-        top: Math.max(16, rect.top - cardH - 14),
-        left: Math.max(16, Math.min(viewport.w - cardW - 16, rect.left)),
-        width: cardW,
-      };
-    }
-  } else {
-    cardStyle = {
-      top: '50%',
-      left: '50%',
-      transform: 'translate(-50%, -50%)',
-      width: Math.min(360, viewport.w - 24),
-    };
-  }
+  const status = step.statusText ? step.statusText(progress) : null;
 
   return (
-    <div
-      className="fixed inset-0 z-[70]"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Interactive App Guided Demo"
-    >
-      {/* Dimmed Backdrop (clicks outside do not accidentally trigger background buttons) */}
-      {rect ? (
+    <>
+      {/* Non-blocking glowing spotlight ring around the active target */}
+      {rect && (
         <div
-          className="pointer-events-auto fixed inset-0"
-          onClick={onClose}
-        >
-          {/* Spotlight Cutout Box */}
-          <div
-            onClick={(e) => e.stopPropagation()}
-            style={{
-              position: 'fixed',
-              top: rect.top,
-              left: rect.left,
-              width: rect.width,
-              height: rect.height,
-              borderRadius: 12,
-              boxShadow: '0 0 0 9999px rgba(15, 23, 42, 0.62)',
-              transition: 'all 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-            }}
-            className="pointer-events-none ring-2 ring-blue-400 ring-offset-2 ring-offset-white/90"
-          />
-        </div>
-      ) : (
-        <div className="fixed inset-0 bg-slate-900/60" onClick={onClose} />
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            top: rect.top,
+            left: rect.left,
+            width: rect.width,
+            height: rect.height,
+            borderRadius: 10,
+            transition: 'all 200ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+          className="pointer-events-none fixed z-[60] ring-3 ring-blue-500 ring-offset-2 ring-offset-blue-200/70"
+        />
       )}
 
-      {/* Floating Guide Card */}
-      <div
-        style={cardStyle}
-        onClick={(e) => e.stopPropagation()}
-        className="fixed z-[75] rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl"
+      {/* Non-blocking Floating Interactive Demo Coach Card */}
+      <aside
+        role="region"
+        aria-label="Interactive PPAP Guided Demo"
+        className="fixed right-3 bottom-[72px] left-3 z-[65] sm:left-auto sm:w-[370px] md:right-5 md:bottom-5"
       >
-        <div className="flex items-start justify-between gap-2">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-bold text-blue-700">
-            <PlayCircle className="h-3.5 w-3.5" />
-            <span>
-              Interactive Demo · {stepIndex + 1} / {DEMO_STEPS.length}
-            </span>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close guided demo"
-            className="rounded-lg p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-
-        {/* Progress Bar */}
-        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
-          <div
-            className="h-full rounded-full bg-blue-600 transition-[width] duration-200"
-            style={{ width: `${((stepIndex + 1) / DEMO_STEPS.length) * 100}%` }}
-          />
-        </div>
-
-        <h3 className="mt-3 text-sm font-bold text-slate-900">{step.title}</h3>
-
-        <div className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-blue-100 bg-blue-50/70 px-2.5 py-1 text-[11px] font-semibold text-blue-800">
-          <Sparkles className="h-3 w-3 shrink-0 text-blue-600" />
-          <span>{step.actionHint}</span>
-        </div>
-
-        <p className="mt-2 text-xs leading-relaxed text-slate-600">{step.description}</p>
-
-        <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-800"
-          >
-            Skip tour
-          </button>
-
-          <div className="flex items-center gap-1.5">
-            {!isFirst && (
+        <div className="overflow-hidden rounded-2xl border border-blue-200 bg-white shadow-2xl">
+          {/* Compact Top Header */}
+          <div className="flex items-center justify-between gap-2 bg-[#0F172A] px-3.5 py-2 text-white">
+            <div className="flex min-w-0 items-center gap-2">
+              <PlayCircle className="h-4 w-4 shrink-0 text-blue-400" />
+              <span className="truncate text-xs font-bold">
+                Live Demo · {stepIndex + 1} / {DEMO_STEPS.length}
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
               <button
                 type="button"
-                onClick={() => onStepChange(stepIndex - 1)}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                onClick={() => setMinimized((m) => !m)}
+                aria-label={minimized ? 'Expand demo guide' : 'Minimize demo guide'}
+                className="rounded-md p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
               >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                Back
+                {minimized ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (isLast) onClose();
-                else onStepChange(stepIndex + 1);
-              }}
-              className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
-            >
-              {isLast ? (
-                <>
-                  <CheckCircle2 className="h-3.5 w-3.5" />
-                  Finish Demo
-                </>
-              ) : (
-                <>
-                  Next
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </>
-              )}
-            </button>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close guided demo"
+                className="rounded-md p-1 text-slate-300 transition-colors hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
+
+          {/* Progress Bar */}
+          <div className="h-1 w-full bg-slate-100">
+            <div
+              className="h-full bg-blue-600 transition-[width] duration-200"
+              style={{ width: `${((stepIndex + 1) / DEMO_STEPS.length) * 100}%` }}
+            />
+          </div>
+
+          {!minimized && (
+            <div className="p-3.5">
+              <h3 className="text-sm font-bold text-slate-900">{step.title}</h3>
+
+              <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-blue-100 bg-blue-50/80 px-2.5 py-1.5 text-[11px] font-semibold text-blue-800">
+                <Sparkles className="mt-0.5 h-3 w-3 shrink-0 text-blue-600" />
+                <span>{step.actionHint}</span>
+              </div>
+
+              <p className="mt-2 text-xs leading-relaxed text-slate-600">{step.description}</p>
+
+              {/* Live Step Status Pill */}
+              {status && (
+                <div
+                  className={`mt-2.5 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold ${
+                    status.done
+                      ? 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                      : status.busy
+                        ? 'bg-blue-50 text-blue-800 ring-1 ring-blue-200'
+                        : 'bg-amber-50 text-amber-800 ring-1 ring-amber-200'
+                  }`}
+                >
+                  {status.done ? (
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                  ) : status.busy ? (
+                    <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-blue-600" />
+                  ) : (
+                    <span className="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+                  )}
+                  <span className="truncate">{status.label}</span>
+                </div>
+              )}
+
+              {/* Navigation Footer */}
+              <div className="mt-3 flex items-center justify-between gap-2 border-t border-slate-100 pt-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="text-xs font-medium text-slate-500 transition-colors hover:text-slate-800"
+                >
+                  End demo
+                </button>
+
+                <div className="flex items-center gap-1.5">
+                  {!isFirst && (
+                    <button
+                      type="button"
+                      onClick={() => onStepChange(stepIndex - 1)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                    >
+                      <ArrowLeft className="h-3.5 w-3.5" />
+                      Back
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isLast) onClose();
+                      else onStepChange(stepIndex + 1);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700"
+                  >
+                    {isLast ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Finish
+                      </>
+                    ) : (
+                      <>
+                        Next
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
-    </div>
+      </aside>
+    </>
   );
 };

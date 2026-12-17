@@ -323,6 +323,7 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
             </button>
             <button
               type="button"
+              data-tour="pfmea-generate"
               onClick={handleInstantGenerate}
               className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
               title="Cascade PFMEA & Control Plan instantly from your WM Industries Knowledge Base ($0)"
