@@ -12,6 +12,7 @@ import type {
   ToolingLibraryItem,
 } from '../types';
 import { sanitizeCustomerName } from './engineeringRules';
+import { logAiCall } from './adminTelemetry';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
@@ -67,64 +68,123 @@ export async function callAutoBalloonFunction(payload: {
 export async function extractCombinedDrawing(
   fullImageDataUrl: string
 ): Promise<{ header: Partial<DrawingHeader>; dimensions: RawVisionDimension[] }> {
-  const res = await callAutoBalloonFunction({
-    mode: 'combined',
-    imageDataUrl: fullImageDataUrl,
-  });
-  const d = res.data?.header || {};
-  const dims = Array.isArray(res.data?.dimensions) ? res.data.dimensions : [];
-  return {
-    header: {
-      partNo: String(d.partNo || ''),
-      partName: String(d.partName || ''),
-      modelNo: String(d.modelNo || ''),
-      drawingRev: String(d.rev || '00'),
-      revDate: String(d.revDate || ''),
-      customerName: sanitizeCustomerName(d.customerName),
-      material: String(d.material || ''),
-      weightKg: String(d.weightKg || ''),
-      generalTolDistance:
-        typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance)
-          ? d.generalTolDistance
-          : null,
-      generalTolAngle:
-        typeof d.generalTolAngle === 'number' && Number.isFinite(d.generalTolAngle)
-          ? d.generalTolAngle
-          : null,
-      generalTolReadable:
-        typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance),
-      notes: Array.isArray(d.notes) ? d.notes.map(String) : [],
-    },
-    dimensions: dims.filter(
+  const startedAt = Date.now();
+  try {
+    const res = await callAutoBalloonFunction({
+      mode: 'combined',
+      imageDataUrl: fullImageDataUrl,
+    });
+    const d = res.data?.header || {};
+    const dims = Array.isArray(res.data?.dimensions) ? res.data.dimensions : [];
+    const validDims = dims.filter(
       (item: any) =>
         item &&
         Array.isArray(item.bbox) &&
         item.bbox.length === 4 &&
         typeof item.bbox[0] === 'number' &&
         (item.rawText || item.nominal)
-    ),
-  };
+    );
+
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Combined)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-auto-balloon',
+      partNo: String(d.partNo || ''),
+      partName: String(d.partName || ''),
+      requestSummary: { mode: 'combined', imageBytes: fullImageDataUrl.length },
+      responseSummary: {
+        header: d,
+        dimensionsCount: validDims.length,
+        dimensions: validDims.slice(0, 30),
+      },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+
+    return {
+      header: {
+        partNo: String(d.partNo || ''),
+        partName: String(d.partName || ''),
+        modelNo: String(d.modelNo || ''),
+        drawingRev: String(d.rev || '00'),
+        revDate: String(d.revDate || ''),
+        customerName: sanitizeCustomerName(d.customerName),
+        material: String(d.material || ''),
+        weightKg: String(d.weightKg || ''),
+        generalTolDistance:
+          typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance)
+            ? d.generalTolDistance
+            : null,
+        generalTolAngle:
+          typeof d.generalTolAngle === 'number' && Number.isFinite(d.generalTolAngle)
+            ? d.generalTolAngle
+            : null,
+        generalTolReadable:
+          typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance),
+        notes: Array.isArray(d.notes) ? d.notes.map(String) : [],
+      },
+      dimensions: validDims,
+    };
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Combined)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-auto-balloon',
+      requestSummary: { mode: 'combined', imageBytes: fullImageDataUrl.length },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
 }
 
 export async function extractDimensionsFromTile(
   imageDataUrl: string,
   tileNote?: string
 ): Promise<RawVisionDimension[]> {
-  const res = await callAutoBalloonFunction({
-    mode: 'tile',
-    imageDataUrl,
-    tileNote,
-  });
-  const dims = res.data?.dimensions;
-  if (!Array.isArray(dims)) return [];
-  return dims.filter(
-    (d: any) =>
-      d &&
-      Array.isArray(d.bbox) &&
-      d.bbox.length === 4 &&
-      typeof d.bbox[0] === 'number' &&
-      (d.rawText || d.nominal)
-  );
+  const startedAt = Date.now();
+  try {
+    const res = await callAutoBalloonFunction({
+      mode: 'tile',
+      imageDataUrl,
+      tileNote,
+    });
+    const dims = res.data?.dimensions;
+    const validDims = Array.isArray(dims)
+      ? dims.filter(
+          (d: any) =>
+            d &&
+            Array.isArray(d.bbox) &&
+            d.bbox.length === 4 &&
+            typeof d.bbox[0] === 'number' &&
+            (d.rawText || d.nominal)
+        )
+      : [];
+
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Deep Tile)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-auto-balloon',
+      requestSummary: { mode: 'tile', tileNote },
+      responseSummary: { dimensionsCount: validDims.length, dimensions: validDims.slice(0, 20) },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+
+    return validDims;
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Deep Tile)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-auto-balloon',
+      requestSummary: { mode: 'tile', tileNote },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
 }
 
 export async function saveDrawingToSupabase(
@@ -260,22 +320,46 @@ export async function extractProcessFlowAI(opts: {
   imageDataUrl?: string;
   pfdText?: string;
 }): Promise<ProcessFlowStep[]> {
-  const data = await callProcessFlowEdge({
-    mode: 'extract_pfd',
-    imageDataUrl: opts.imageDataUrl,
-    pfdText: opts.pfdText,
-  });
-  const steps = Array.isArray(data?.steps) ? data.steps : [];
-  return steps.map((s: any, idx: number) => ({
-    id: crypto.randomUUID(),
-    step: Number(s.step) || (idx + 1) * 10,
-    symbol: s.symbol || 'manufacture_inspect',
-    operation: String(s.operation || ''),
-    machine: String(s.machine || ''),
-    productChars: String(s.productChars || ''),
-    processChars: String(s.processChars || ''),
-    controlMethod: String(s.controlMethod || ''),
-  }));
+  const startedAt = Date.now();
+  try {
+    const data = await callProcessFlowEdge({
+      mode: 'extract_pfd',
+      imageDataUrl: opts.imageDataUrl,
+      pfdText: opts.pfdText,
+    });
+    const steps = Array.isArray(data?.steps) ? data.steps : [];
+    const mapped = steps.map((s: any, idx: number) => ({
+      id: crypto.randomUUID(),
+      step: Number(s.step) || (idx + 1) * 10,
+      symbol: s.symbol || 'manufacture_inspect',
+      operation: String(s.operation || ''),
+      machine: String(s.machine || ''),
+      productChars: String(s.productChars || ''),
+      processChars: String(s.processChars || ''),
+      controlMethod: String(s.controlMethod || ''),
+    }));
+    logAiCall({
+      featureName: 'Extract Process Flow (AI)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'extract_pfd', hasImage: Boolean(opts.imageDataUrl), textLength: opts.pfdText?.length || 0 },
+      responseSummary: { stepsCount: mapped.length, steps: mapped },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+    return mapped;
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Extract Process Flow (AI)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'extract_pfd', hasImage: Boolean(opts.imageDataUrl) },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
 }
 
 export interface BalloonOpMappingResult {
@@ -295,22 +379,48 @@ export async function mapBalloonsToOpsAI(
 ): Promise<BalloonOpMappingResult[]> {
   const numbered = balloons.filter((b) => !b.isVisual);
   if (numbered.length === 0 || steps.length === 0) return [];
-  const data = await callProcessFlowEdge({
-    mode: 'map_balloons',
-    partName,
-    imageDataUrl: balloonedImageDataUrl || undefined,
-    steps: steps.map(({ step, symbol, operation, machine, productChars, processChars, controlMethod }) => ({
-      step,
-      symbol,
-      operation,
-      machine,
-      productChars,
-      processChars,
-      controlMethod,
-    })),
-    balloons: numbered,
-  });
-  return Array.isArray(data?.mappings) ? data.mappings : [];
+  const startedAt = Date.now();
+  try {
+    const data = await callProcessFlowEdge({
+      mode: 'map_balloons',
+      partName,
+      imageDataUrl: balloonedImageDataUrl || undefined,
+      steps: steps.map(({ step, symbol, operation, machine, productChars, processChars, controlMethod }) => ({
+        step,
+        symbol,
+        operation,
+        machine,
+        productChars,
+        processChars,
+        controlMethod,
+      })),
+      balloons: numbered,
+    });
+    const mappings = Array.isArray(data?.mappings) ? data.mappings : [];
+    logAiCall({
+      featureName: 'Balloon-to-Operation Mapping (AI)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-process-flow',
+      partName,
+      requestSummary: { mode: 'map_balloons', stepsCount: steps.length, balloonsCount: numbered.length, hasImage: Boolean(balloonedImageDataUrl) },
+      responseSummary: { mappingsCount: mappings.length, mappings },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+    return mappings;
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Balloon-to-Operation Mapping (AI)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-process-flow',
+      partName,
+      requestSummary: { mode: 'map_balloons', stepsCount: steps.length, balloonsCount: numbered.length },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
 }
 
 export async function fetchPlantKnowledgeBase(): Promise<{
@@ -445,53 +555,127 @@ export async function generatePfmeaWithAI(opts: {
   balloons: BalloonItem[];
   fmeaLibrary: FmeaLibraryItem[];
 }): Promise<PfmeaRow[]> {
-  const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-generate-docs`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${supabaseAnonKey}`,
-    },
-    body: JSON.stringify({ ...opts, action: 'start' }),
-  });
-  const startJson = await startRes.json();
-  if (!startRes.ok) throw new Error(startJson?.error || `PFMEA AI error (${startRes.status})`);
-
-  const predictionId = startJson.predictionId;
-  for (let i = 0; i < 65; i++) {
-    await new Promise((r) => setTimeout(r, 1800));
-    const pollRes = await fetch(`${supabaseUrl}/functions/v1/ppap-generate-docs`, {
+  const startedAt = Date.now();
+  try {
+    const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-generate-docs`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${supabaseAnonKey}`,
       },
-      body: JSON.stringify({ action: 'poll', predictionId }),
+      body: JSON.stringify({ ...opts, action: 'start' }),
     });
-    const pollJson = await pollRes.json();
-    if (!pollRes.ok) throw new Error(pollJson?.error || `PFMEA AI poll error (${pollRes.status})`);
-    if (pollJson.status === 'succeeded') {
-      const list = Array.isArray(pollJson.data?.pfmea) ? pollJson.data.pfmea : [];
-      return list.map((r: any) => ({
-        id: crypto.randomUUID(),
-        opNo: String(r.opNo || ''),
-        processStep: String(r.processStep || ''),
-        failureMode: String(r.failureMode || ''),
-        effectNext: String(r.effectNext || ''),
-        effectCustomer: String(r.effectCustomer || ''),
-        effectEndUser: String(r.effectEndUser || ''),
-        cc: String(r.cc || ''),
-        sev: Number(r.sev) || 7,
-        causeMan: String(r.causeMan || ''),
-        causeMachine: String(r.causeMachine || ''),
-        causeMethod: String(r.causeMethod || ''),
-        occ: Number(r.occ) || 2,
-        preventionControl: String(r.preventionControl || ''),
-        detectionControl: String(r.detectionControl || ''),
-        det: Number(r.det) || 3,
-        recommendedAction: String(r.recommendedAction || 'Rework If Possible'),
-        responsibility: String(r.responsibility || 'PRD/QA'),
-      }));
+    const startJson = await startRes.json();
+    if (!startRes.ok) throw new Error(startJson?.error || `PFMEA AI error (${startRes.status})`);
+
+    const predictionId = startJson.predictionId;
+    for (let i = 0; i < 65; i++) {
+      await new Promise((r) => setTimeout(r, 1800));
+      const pollRes = await fetch(`${supabaseUrl}/functions/v1/ppap-generate-docs`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${supabaseAnonKey}`,
+        },
+        body: JSON.stringify({ action: 'poll', predictionId }),
+      });
+      const pollJson = await pollRes.json();
+      if (!pollRes.ok) throw new Error(pollJson?.error || `PFMEA AI poll error (${pollRes.status})`);
+      if (pollJson.status === 'succeeded') {
+        const list = Array.isArray(pollJson.data?.pfmea) ? pollJson.data.pfmea : [];
+        const rows: PfmeaRow[] = list.map((r: any) => ({
+          id: crypto.randomUUID(),
+          opNo: String(r.opNo || ''),
+          processStep: String(r.processStep || ''),
+          failureMode: String(r.failureMode || ''),
+          effectNext: String(r.effectNext || ''),
+          effectCustomer: String(r.effectCustomer || ''),
+          effectEndUser: String(r.effectEndUser || ''),
+          cc: String(r.cc || ''),
+          sev: Number(r.sev) || 7,
+          causeMan: String(r.causeMan || ''),
+          causeMachine: String(r.causeMachine || ''),
+          causeMethod: String(r.causeMethod || ''),
+          occ: Number(r.occ) || 2,
+          preventionControl: String(r.preventionControl || ''),
+          detectionControl: String(r.detectionControl || ''),
+          det: Number(r.det) || 3,
+          recommendedAction: String(r.recommendedAction || 'Rework If Possible'),
+          responsibility: String(r.responsibility || 'PRD/QA'),
+        }));
+
+        logAiCall({
+          featureName: 'Tailor PFMEA (AI)',
+          aiModel: 'google/gemini-3-pro',
+          endpoint: 'ppap-generate-docs',
+          partName: opts.partName,
+          requestSummary: {
+            partName: opts.partName,
+            material: opts.material,
+            stepsCount: opts.steps.length,
+            balloonsCount: opts.balloons.length,
+          },
+          responseSummary: { pfmeaCount: rows.length, pfmea: rows },
+          status: 'succeeded',
+          durationMs: Date.now() - startedAt,
+        });
+
+        return rows;
+      }
     }
+    throw new Error('PFMEA AI generation timed out');
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Tailor PFMEA (AI)',
+      aiModel: 'google/gemini-3-pro',
+      endpoint: 'ppap-generate-docs',
+      partName: opts.partName,
+      requestSummary: {
+        partName: opts.partName,
+        material: opts.material,
+        stepsCount: opts.steps.length,
+        balloonsCount: opts.balloons.length,
+      },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
   }
-  throw new Error('PFMEA AI generation timed out');
+}
+
+export interface AdminOtpResponse {
+  approved: boolean;
+  sent?: boolean;
+  hasPendingOtp?: boolean;
+  cooldownSeconds?: number;
+  adminEmail?: string;
+  approvedAt?: string;
+  message?: string;
+  error?: string;
+}
+
+export async function callAdminOtpFunction(
+  clerkToken: string,
+  payload: {
+    action: 'check_status' | 'send_otp' | 'verify_otp';
+    email?: string;
+    fullName?: string;
+    code?: string;
+  }
+): Promise<AdminOtpResponse> {
+  const res = await fetch(`${supabaseUrl}/functions/v1/ppap-admin-otp`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${clerkToken}`,
+      apikey: supabaseAnonKey,
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = (await res.json().catch(() => ({}))) as AdminOtpResponse;
+  if (!res.ok) {
+    throw new Error(json?.error || `Verification service error (${res.status})`);
+  }
+  return json;
 }

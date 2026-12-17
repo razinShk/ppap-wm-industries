@@ -14,6 +14,7 @@ import type {
   SpcConfig,
 } from '../types';
 import { sanitizeCustomerName } from './engineeringRules';
+import { logGeneratedReport } from './adminTelemetry';
 import {
   addControlPlanSheet,
   addIndexSheet,
@@ -796,6 +797,35 @@ export async function exportDimensionalResultExcel(
   a.download = fileName;
   a.click();
   URL.revokeObjectURL(url);
+
+  logGeneratedReport({
+    partNo: header.partNo,
+    partName: header.partName,
+    fileName,
+    sheetCount: wb.worksheets.length,
+    balloonCount: balloons.filter((b) => !b.isVisual).length,
+    processStepCount: extras?.processSteps?.length || 0,
+    pfmeaCount: extras?.pfmeaRows?.length || 0,
+    controlPlanCount: extras?.controlPlanRows?.length || 0,
+    summary: {
+      sheets: wb.worksheets.map((s) => s.name),
+      header,
+      balloons: balloons.filter((b) => !b.isVisual).map((b) => ({
+        balloonNo: b.balloonNo,
+        parameter: b.parameter,
+        specification: b.specification,
+        minVal: b.minVal,
+        maxVal: b.maxVal,
+        measuringMethod: b.measuringMethod,
+        ctq: b.ctq,
+        operationNo: b.operationNo,
+        operationName: b.operationName,
+      })),
+      processSteps: extras?.processSteps || [],
+      pfmeaRows: extras?.pfmeaRows || [],
+      controlPlanRows: extras?.controlPlanRows || [],
+    },
+  });
 
   return { savedPath, fileName, sheetCount: wb.worksheets.length };
 }

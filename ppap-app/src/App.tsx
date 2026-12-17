@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import { UserButton, useUser } from '@clerk/react';
+import { isAdminEmail, logFeatureUsage } from './lib/adminTelemetry';
+import { AdminDashboardPanel } from './components/AdminDashboardPanel';
 import {
   Upload,
   Sparkles,
@@ -20,6 +23,18 @@ import {
   Trash2,
   ShieldAlert,
   FileCheck2,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  ChevronDown,
+  Layers,
+  Tag,
+  Box,
+  SlidersHorizontal,
+  Activity,
+  MoreHorizontal,
+  Table2,
+  Image as ImageIcon,
 } from 'lucide-react';
 import type {
   BalloonItem,
@@ -178,9 +193,24 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare'>('drawing');
+  const [activeTab, setActiveTab] = useState<'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
+  const { user: clerkUser } = useUser();
+  const isAdmin = isAdminEmail(clerkUser?.primaryEmailAddress?.emailAddress);
+  const tabStartRef = useRef<{ tab: string; enteredAt: number }>({
+    tab: 'drawing',
+    enteredAt: Date.now(),
+  });
   const [workHistory, setWorkHistory] = useState<WorkHistoryItem[]>(() => loadWorkHistory());
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [editBarOpen, setEditBarOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [metadataOpen, setMetadataOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [mobileDrawingView, setMobileDrawingView] = useState<'canvas' | 'table'>('canvas');
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
   const [processSteps, setProcessSteps] = useState<ProcessFlowStep[]>(
     initialSession?.processSteps || []
   );
@@ -205,6 +235,49 @@ export default function App() {
   const [msaStudies, setMsaStudies] = useState<MsaStudyConfig[]>(
     () => initialSession?.msaStudies || createDefaultMsaConfigs(initialSession?.balloons || [], [], null)
   );
+
+  // Track time spent per feature tab
+  useEffect(() => {
+    const TAB_LABELS: Record<string, string> = {
+      drawing: '1. Drawing & Balloons',
+      pfd: '2. Process Flow & Op Mapping',
+      pfmea_cp: '3. PFMEA & Control Plan',
+      package: '4. Complete PPAP',
+      kb: '5. Knowledge Base',
+      compare: '6. Compare',
+      admin: '7. Admin Dashboard',
+    };
+    const prev = tabStartRef.current;
+    if (prev.tab !== activeTab) {
+      const elapsedSec = Math.round((Date.now() - prev.enteredAt) / 1000);
+      if (elapsedSec >= 2) {
+        logFeatureUsage({
+          featureName: TAB_LABELS[prev.tab] || prev.tab,
+          actionDetail: 'Tab session',
+          durationSeconds: elapsedSec,
+          partNo: header.partNo || undefined,
+        });
+      }
+      tabStartRef.current = { tab: activeTab, enteredAt: Date.now() };
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      const cur = tabStartRef.current;
+      const elapsedSec = Math.round((Date.now() - cur.enteredAt) / 1000);
+      if (elapsedSec >= 2) {
+        logFeatureUsage({
+          featureName: cur.tab,
+          actionDetail: 'Window close / exit',
+          durationSeconds: elapsedSec,
+          partNo: header.partNo || undefined,
+        });
+      }
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [header.partNo]);
 
   // Persist work history to localStorage
   useEffect(() => {
@@ -411,14 +484,17 @@ export default function App() {
       const genTolAng = mergedHeader.generalTolAngle ?? null;
 
       const numberedItems: BalloonItem[] = cleanDims.map((d, idx) => {
-        const parsed = parseToleranceAndLimits(d, genTolDist, genTolAng, applyGeneralTol);
+        const hasParensInRaw = /\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)?/.test((d.rawText || '').trim()) && /^\(/.test((d.rawText || '').trim());
+        const effectiveDim: RawVisionDimension = hasParensInRaw ? { ...d, isReference: true } : d;
+        const parsed = parseToleranceAndLimits(effectiveDim, genTolDist, genTolAng, applyGeneralTol);
         const gage = recommendGageAndLC(
-          d.featureType,
+          effectiveDim.featureType,
           parsed.tolSpan,
           parsed.parameter,
-          d.rawText,
+          effectiveDim.rawText,
           parsed.nomNum,
-          d.threadType || ''
+          effectiveDim.threadType || '',
+          Boolean(effectiveDim.isReference)
         );
 
         const needsVerify = Boolean(d.needsVerification || parsed.flagGeneralTolMissing);
@@ -446,7 +522,7 @@ export default function App() {
           leastCount: gage.leastCount,
           ctq: normalizeCtq(d.ctq),
           featureType: d.featureType || 'other',
-          isReference: Boolean(d.isReference),
+          isReference: Boolean(effectiveDim.isReference),
           isTyp: Boolean(d.isTyp),
           needsVerification: needsVerify,
           verificationNote: verifyNote,
@@ -460,7 +536,7 @@ export default function App() {
           bbox: d.bbox,
           obs: ['', '', '', '', ''],
           remarks: [
-            d.isReference ? 'As Forged (Ref)' : '',
+            effectiveDim.isReference ? 'As Forged (Ref)' : '',
             needsVerify && verifyNote ? verifyNote : '',
             gdtInfo,
           ]
@@ -501,7 +577,21 @@ export default function App() {
   }
 
   function handleUpdateBalloon(id: string, patch: Partial<BalloonItem>) {
-    setBalloons((prev) => prev.map((b) => (b.id === id ? { ...b, ...patch } : b)));
+    const nextBalloons = balloons.map((b) => (b.id === id ? { ...b, ...patch } : b));
+    setBalloons(nextBalloons);
+    const affectsCp =
+      'parameter' in patch ||
+      'specification' in patch ||
+      'ctq' in patch ||
+      'measuringMethod' in patch ||
+      'operationNo' in patch ||
+      'isReference' in patch ||
+      'featureType' in patch;
+    if (affectsCp && processSteps.length > 0 && controlPlanRows.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
   }
 
   function handleMoveBalloon(id: string, xNorm: number, yNorm: number) {
@@ -511,8 +601,14 @@ export default function App() {
   }
 
   function handleDeleteBalloon(id: string) {
-    setBalloons((prev) => renumberBalloons(prev.filter((b) => b.id !== id)));
+    const nextBalloons = renumberBalloons(balloons.filter((b) => b.id !== id));
+    setBalloons(nextBalloons);
     if (selectedId === id) setSelectedId(null);
+    if (processSteps.length > 0 && controlPlanRows.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
   }
 
   function handleAddBalloonAt(xNorm: number, yNorm: number) {
@@ -692,7 +788,10 @@ export default function App() {
   }
 
   function handleBulkAssignOps(mappings: BalloonOpMappingResult[]) {
-    const mapByNo = new Map(mappings.map((m) => [String(m.balloonNo), m]));
+    const mapByNo = new Map(
+      mappings.map((m) => [String(m.balloonNo).trim().replace(/^#/, ''), m])
+    );
+    const validStepMap = new Map(processSteps.map((s) => [String(s.step), s]));
     const anchors = deterministicPfdAnchors(processSteps, balloons);
     const validTypes = new Set([
       'inner_diameter',
@@ -713,12 +812,16 @@ export default function App() {
 
     const nextBalloons = balloons.map((b) => {
       if (b.isVisual) return b;
-      const m = mapByNo.get(String(b.balloonNo));
-      const anchored = anchors.get(String(b.balloonNo));
+      const m = mapByNo.get(String(b.balloonNo).trim());
+      const anchored = anchors.get(String(b.balloonNo).trim());
       if (!m && !anchored) return b;
 
-      const opNo = anchored?.operationNo || m?.operationNo || b.operationNo;
-      const opName = anchored?.operationName || m?.operationName || b.operationName;
+      const rawAiOp = m?.operationNo ? String(m.operationNo).replace(/\D+/g, '') : '';
+      const validAiStep = rawAiOp ? validStepMap.get(rawAiOp) : undefined;
+      const validAnchorStep = anchored?.operationNo ? validStepMap.get(String(anchored.operationNo)) : undefined;
+      const resolvedStep = validAnchorStep || validAiStep;
+      const opNo = resolvedStep ? String(resolvedStep.step) : b.operationNo;
+      const opName = resolvedStep ? resolvedStep.operation : b.operationName;
 
       let nextFeatureType = b.featureType;
       if (m?.refinedFeatureType && validTypes.has(m.refinedFeatureType)) {
@@ -733,10 +836,16 @@ export default function App() {
       }
 
       const nextParam = m?.refinedParameter?.trim() || b.parameter;
-      const nextIsRef = typeof m?.isAsForged === 'boolean' ? m.isAsForged : b.isReference;
+      const isAsForged = typeof m?.isAsForged === 'boolean' ? m.isAsForged : b.isReference;
+      // ISO 129-1: Any dimension printed in parentheses "(...)" on the customer drawing (e.g. "(Ø 186)", "(260)")
+      // must NOT have tight ±0.25 Min/Max limits invented on Dimensional Result, even when machined in Op 20/30.
+      const trimmedRaw = (b.rawText || '').trim();
+      const hasParensInRaw =
+        /^\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)?$/.test(trimmedRaw) ||
+        /\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)/.test(trimmedRaw);
+      const nextIsRef = isAsForged || hasParensInRaw;
 
-      // Dynamically sync general-tolerance specification & Min/Max whenever Vision flips isReference
-      // (e.g. machined parenthesized "(260)" -> isReference=false gets ±genTol; raw forging "163" -> isReference=true strips ±genTol)
+      // Dynamically sync general-tolerance specification & Min/Max whenever Vision updates isReference / featureType
       let nextSpec = b.specification;
       let nextMin = b.minVal;
       let nextMax = b.maxVal;
@@ -766,10 +875,15 @@ export default function App() {
         nextMax = reparsed.maxVal;
       }
 
-      // Re-evaluate Measuring Method & LC whenever Vision upgraded generic "Length" -> "Center Distance" or "Depth"
+      // Re-evaluate Measuring Method & LC whenever Vision upgraded featureType, parameter, or as-forged status
       let nextMethod = b.measuringMethod;
       let nextLc = b.leastCount;
-      if (nextFeatureType !== b.featureType || nextParam !== b.parameter || nextMin !== b.minVal) {
+      if (
+        nextFeatureType !== b.featureType ||
+        nextParam !== b.parameter ||
+        nextMin !== b.minVal ||
+        isAsForged !== b.isReference
+      ) {
         const nomNum = parseFloat((b.nominal || nextSpec || '').replace(/[^\d.-]/g, ''));
         const minN = parseFloat(nextMin);
         const maxN = parseFloat(nextMax);
@@ -785,13 +899,14 @@ export default function App() {
           nextParam,
           b.rawText || nextSpec,
           Number.isFinite(nomNum) ? nomNum : null,
-          threadType
+          threadType,
+          isAsForged
         );
         nextMethod = gage.measuringMethod;
         nextLc = gage.leastCount;
       }
 
-      const nextRemarks = nextIsRef
+      const nextRemarks = isAsForged
         ? b.remarks.includes('As Forged')
           ? b.remarks
           : ['As Forged (Ref)', b.remarks].filter(Boolean).join(' | ')
@@ -1026,6 +1141,13 @@ export default function App() {
       );
     }
     setPackaging(createDefaultPackaging(header, balloons));
+    setIndexItems((prev) => {
+      const bySr = new Map(prev.map((i) => [i.srNo, i.applicable]));
+      return createDefaultIndexItems().map((def) => ({
+        ...def,
+        applicable: bySr.get(def.srNo) ?? def.applicable,
+      }));
+    });
     setSpc((prev) => ({
       ...createDefaultSpcConfig(balloons),
       readings: prev.readings,
@@ -1084,327 +1206,603 @@ export default function App() {
     showToast('Exported Process Flow (.xlsx) & saved to outputs/');
   }
 
-  return (
-    <div className="flex h-screen flex-col bg-slate-50">
-      {/* Top Action Header */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-600 text-sm font-black text-white">
-            PP
-          </div>
-          <div>
-            <h1 className="text-sm font-bold text-slate-900">
-              AI PPAP Auto-Ballooning &amp; Dimensional Result
-            </h1>
-            <p className="text-[11px] text-slate-500">
-              WM Industries · Hybrid Vision + Whitespace Solver · Supabase Edge + Replicate
-            </p>
-          </div>
-        </div>
+  const numberedBalloonCount = balloons.filter((b) => !b.isVisual).length;
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Local DesignDrawing/ Quick-Picker */}
-          {localFiles.length > 0 && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1">
-              <FolderOpen className="h-3.5 w-3.5 text-slate-500" />
-              <select
-                value={selectedLocalFile}
-                onChange={(e) => handleLoadLocalFile(e.target.value)}
-                className="max-w-52 bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
-                aria-label="Pick drawing from DesignDrawing folder"
-              >
-                <option value="">Pick from DesignDrawing/ ({localFiles.length})</option>
-                {localFiles.map((f) => (
-                  <option key={f} value={f}>
-                    {f}
-                  </option>
-                ))}
-              </select>
+  const sidebarItems: Array<{
+    id: 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+    stepNum?: string;
+    label: string;
+    shortLabel: string;
+    badge?: string;
+    icon: React.ComponentType<{ className?: string }>;
+    accent?: 'blue' | 'emerald' | 'slate';
+  }> = [
+    {
+      id: 'drawing',
+      stepNum: '1',
+      label: '1. Drawing & Balloons',
+      shortLabel: 'Drawing & Balloons',
+      badge: String(numberedBalloonCount),
+      icon: Crosshair,
+      accent: 'blue',
+    },
+    {
+      id: 'pfd',
+      stepNum: '2',
+      label: '2. Process Flow & Op Mapping',
+      shortLabel: 'Process Flow & Ops',
+      badge: `${processSteps.length} ops`,
+      icon: GitBranch,
+      accent: 'blue',
+    },
+    {
+      id: 'pfmea_cp',
+      stepNum: '3',
+      label: '3. PFMEA & Control Plan',
+      shortLabel: 'PFMEA & Control Plan',
+      badge: `${pfmeaRows.length}/${controlPlanRows.length}`,
+      icon: ShieldAlert,
+      accent: 'blue',
+    },
+    {
+      id: 'package',
+      stepNum: '4',
+      label: '4. Complete PPAP (PSW / SPC / MSA)',
+      shortLabel: 'Complete PPAP',
+      icon: FileCheck2,
+      accent: 'blue',
+    },
+    {
+      id: 'kb',
+      stepNum: '5',
+      label: '5. Knowledge Base',
+      shortLabel: 'Knowledge Base',
+      badge: String(instruments.length),
+      icon: Database,
+      accent: 'blue',
+    },
+    {
+      id: 'compare',
+      stepNum: '6',
+      label: '6. Compare',
+      shortLabel: 'Compare',
+      icon: GitCompare,
+      accent: 'emerald',
+    },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin' as const,
+            label: 'Admin Dashboard',
+            shortLabel: 'Admin Dashboard',
+            icon: Activity,
+            accent: 'slate' as const,
+          },
+        ]
+      : []),
+  ];
+
+  return (
+    <div className="flex h-[100dvh] overflow-hidden bg-[#F4F7FB]">
+      {/* Collapsible Dark Navy Left Sidebar (Desktop) */}
+      <aside
+        aria-label="PPAP Navigation Sidebar"
+        className={`relative z-20 hidden shrink-0 flex-col bg-[#0F172A] text-slate-300 transition-[width] duration-200 ease-out md:flex ${
+          sidebarCollapsed ? 'w-[68px]' : 'w-64'
+        }`}
+      >
+        {/* Circular Collapse / Expand Edge Handle */}
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((c) => !c)}
+          aria-expanded={!sidebarCollapsed}
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="absolute -right-3 top-4 z-30 flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+        >
+          {sidebarCollapsed ? (
+            <ChevronRight className="h-3.5 w-3.5" />
+          ) : (
+            <ChevronLeft className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        {/* Workflow Steps Vertical Navigation */}
+        <nav
+          aria-label="PPAP Workflow Steps"
+          className="flex flex-1 flex-col gap-1.5 overflow-y-auto px-2.5 pt-14 pb-4"
+        >
+          {!sidebarCollapsed && (
+            <div className="mb-1 px-2 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
+              PPAP Workflow
             </div>
           )}
 
-          {/* Upload PDF / PNG */}
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-            <Upload className="h-3.5 w-3.5" />
-            Upload PDF / PNG
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
-              onChange={handleFileUpload}
-              className="hidden"
-            />
-          </label>
+          {sidebarItems.map((item) => {
+            const Icon = item.icon;
+            const isActive = activeTab === item.id;
+            const activeIconColor =
+              item.accent === 'emerald'
+                ? 'text-emerald-600'
+                : item.accent === 'slate'
+                  ? 'text-slate-900'
+                  : 'text-blue-600';
+            const activeBadgeCls =
+              item.accent === 'emerald'
+                ? 'bg-emerald-100 text-emerald-700'
+                : 'bg-blue-100 text-blue-700';
 
-          {/* Mode Toggle */}
-          <select
-            value={analysisMode}
-            onChange={(e) => setAnalysisMode(e.target.value as 'single' | 'deep')}
-            className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700"
-            title="Single Pass uses 1 API call (~$0.02); Deep Scan adds 4 sequential zoomed quadrants"
-          >
-            <option value="single">Single Pass (1 API Call)</option>
-            <option value="deep">Deep Scan (5 Sequential Calls)</option>
-          </select>
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                title={item.badge ? `${item.label} (${item.badge})` : item.label}
+                aria-current={isActive ? 'page' : undefined}
+                className={`group relative flex items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
+                  sidebarCollapsed
+                    ? 'mx-auto h-11 w-11 justify-center'
+                    : 'w-full justify-between gap-2.5 px-3 py-2.5 text-left'
+                } ${
+                  isActive
+                    ? 'bg-white text-slate-900 shadow-sm'
+                    : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <Icon
+                    className={`h-[18px] w-[18px] shrink-0 ${
+                      isActive ? activeIconColor : 'text-slate-400 group-hover:text-white'
+                    }`}
+                  />
+                  {!sidebarCollapsed && (
+                    <span className="truncate text-xs font-semibold">{item.label}</span>
+                  )}
+                </div>
 
-          {/* Auto-Balloon CTA */}
-          <button
-            type="button"
-            disabled={!drawing || Boolean(busyMsg)}
-            onClick={runAutoBalloon}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {busyMsg ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            Auto-Balloon AI
-          </button>
+                {!sidebarCollapsed && item.badge && (
+                  <span
+                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                      isActive ? activeBadgeCls : 'bg-white/10 text-slate-300'
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
 
-          <div className="h-5 w-px bg-slate-200" />
+                {sidebarCollapsed && item.badge && (
+                  <span
+                    className={`absolute -top-0.5 -right-0.5 min-w-[18px] rounded-full px-1 py-px text-center text-[9px] font-bold leading-tight ${
+                      isActive
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-700 text-slate-200 ring-1 ring-[#0F172A]'
+                    }`}
+                  >
+                    {item.badge.replace(' ops', '')}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-          {/* New Work, History, Save & Exports */}
-          <button
-            type="button"
-            onClick={handleStartNewWork}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            title="Archive current work to History and start a fresh PPAP"
-          >
-            <FilePlus2 className="h-3.5 w-3.5 text-blue-600" />
-            New Work
-          </button>
-          <button
-            type="button"
-            onClick={() => setHistoryOpen(true)}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            title="View and restore saved work history"
-          >
-            <History className="h-3.5 w-3.5 text-slate-600" />
-            History ({workHistory.length})
-          </button>
-          <button
-            type="button"
-            disabled={Boolean(busyMsg)}
-            onClick={handleSaveToSupabase}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            Save
-          </button>
-          <button
-            type="button"
-            disabled={!drawing}
-            onClick={handleExportPng}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            PNG
-          </button>
-          <button
-            type="button"
-            disabled={!drawing}
-            onClick={handleExportPdf}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-          >
-            <FileText className="h-3.5 w-3.5" />
-            PDF
-          </button>
-          <button
-            type="button"
-            onClick={() => handleExportExcel(false)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            Export Excel (.xlsx)
-          </button>
+        {/* Bottom Account Area */}
+        <div
+          className={`flex items-center border-t border-white/10 p-3 ${
+            sidebarCollapsed ? 'justify-center' : 'gap-2.5'
+          }`}
+          title="Account & Sign Out"
+        >
+          <UserButton />
+          {!sidebarCollapsed && (
+            <div className="min-w-0 flex-1">
+              <div className="truncate text-xs font-semibold text-slate-100">
+                {clerkUser?.fullName || clerkUser?.username || 'Workspace User'}
+              </div>
+              <div className="truncate text-[10px] text-slate-400">
+                {clerkUser?.primaryEmailAddress?.emailAddress || ''}
+              </div>
+            </div>
+          )}
         </div>
-      </header>
+      </aside>
 
-      {/* Metadata Bar */}
-      <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 bg-slate-50 px-4 py-2 text-xs">
-        <label className="flex items-center gap-1.5">
-          <span className="font-semibold text-slate-500">Part No:</span>
-          <input
-            value={header.partNo}
-            onChange={(e) => setHeader((h) => ({ ...h, partNo: e.target.value }))}
-            placeholder="84101158"
-            className="w-28 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-slate-800"
-          />
-        </label>
-        <label className="flex items-center gap-1.5">
-          <span className="font-semibold text-slate-500">Part Name:</span>
-          <input
-            value={header.partName}
-            onChange={(e) => setHeader((h) => ({ ...h, partName: e.target.value }))}
-            placeholder="BASE EYE Ø155 x 240 x Ø65 (MC)"
-            className="w-60 rounded border border-slate-200 bg-white px-2 py-0.5 text-slate-800"
-          />
-        </label>
-        <label className="flex items-center gap-1.5">
-          <span className="font-semibold text-slate-500">Model/Cast No:</span>
-          <input
-            value={header.modelNo}
-            onChange={(e) => setHeader((h) => ({ ...h, modelNo: e.target.value }))}
-            placeholder="14101158"
-            className="w-24 rounded border border-slate-200 bg-white px-2 py-0.5 font-mono text-slate-800"
-          />
-        </label>
-        <label className="flex items-center gap-1.5">
-          <span className="font-semibold text-slate-500">Rev:</span>
-          <input
-            value={header.drawingRev}
-            onChange={(e) => setHeader((h) => ({ ...h, drawingRev: e.target.value }))}
-            className="w-12 rounded border border-slate-200 bg-white px-2 py-0.5 text-center font-mono text-slate-800"
-          />
-        </label>
-        <label className="flex items-center gap-1.5 text-slate-600">
-          <input
-            type="checkbox"
-            checked={applyGeneralTol}
-            onChange={(e) => handleToggleGeneralTol(e.target.checked)}
-            className="rounded border-slate-300"
-          />
-          <span>
-            {header.generalTolDistance != null
-              ? `Apply General Tol (±${header.generalTolDistance})`
-              : 'General Tol (Unreadable — Verify!)'}
-          </span>
-        </label>
-
-        {busyMsg && (
-          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-blue-100 px-3 py-0.5 text-xs font-semibold text-blue-800">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            {busyMsg}
-          </span>
-        )}
-        {toastMsg && !busyMsg && (
-          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-0.5 text-xs font-semibold text-emerald-800">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            {toastMsg}
-          </span>
-        )}
-        {errorMsg && (
-          <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-0.5 text-xs font-semibold text-rose-800">
-            <AlertCircle className="h-3.5 w-3.5" />
-            {errorMsg}
-          </span>
-        )}
-      </div>
-
-      {/* Guided PPAP Workflow Step Bar */}
-      <nav
-        aria-label="PPAP Workflow Steps"
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-4 py-1.5"
-      >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActiveTab('drawing')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'drawing'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Crosshair className="h-3.5 w-3.5" />
-            <span>1. Drawing &amp; Balloons</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                activeTab === 'drawing' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
-              }`}
+      {/* Right Main Column */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Collapsible Upper Edit Bar */}
+        <header className="shrink-0 border-b border-slate-200/80 bg-white">
+          {editBarOpen ? (
+            <div
+              id="upper-edit-bar"
+              className="flex max-h-[42dvh] flex-wrap items-center justify-between gap-2 overflow-y-auto px-3 py-2 md:max-h-none md:overflow-visible md:px-4"
             >
-              {balloons.filter((b) => !b.isVisual).length}
-            </span>
-          </button>
+              <div className="flex w-full flex-wrap items-center gap-2 md:w-auto">
+                {/* Local DesignDrawing/ Quick-Picker */}
+                {localFiles.length > 0 && (
+                  <div className="flex w-full items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-2 sm:w-auto md:py-1.5">
+                    <FolderOpen className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                    <select
+                      value={selectedLocalFile}
+                      onChange={(e) => handleLoadLocalFile(e.target.value)}
+                      className="min-w-0 flex-1 bg-transparent text-xs font-medium text-slate-700 focus:outline-none sm:max-w-56"
+                      aria-label="Pick drawing from DesignDrawing folder"
+                    >
+                      <option value="">Pick from DesignDrawing/ ({localFiles.length})</option>
+                      {localFiles.map((f) => (
+                        <option key={f} value={f}>
+                          {f}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('pfd')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'pfd'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <GitBranch className="h-3.5 w-3.5" />
-            <span>2. Process Flow &amp; Op Mapping</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                activeTab === 'pfd' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
-              }`}
-            >
-              {processSteps.length} ops
-            </span>
-          </button>
+                {/* Upload PDF / PNG */}
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5">
+                  <Upload className="h-3.5 w-3.5 text-slate-500" />
+                  Upload PDF / PNG
+                  <input
+                    type="file"
+                    accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('pfmea_cp')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'pfmea_cp'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <ShieldAlert className="h-3.5 w-3.5" />
-            <span>3. PFMEA &amp; Control Plan</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                activeTab === 'pfmea_cp' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
-              }`}
-            >
-              {pfmeaRows.length}/{controlPlanRows.length}
-            </span>
-          </button>
+                {/* Mode Toggle */}
+                <select
+                  value={analysisMode}
+                  onChange={(e) => setAnalysisMode(e.target.value as 'single' | 'deep')}
+                  className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-blue-400 focus:outline-none md:py-1.5"
+                  title="Single Pass uses 1 API call (~$0.02); Deep Scan adds 4 sequential zoomed quadrants"
+                >
+                  <option value="single">Single Pass (1 API Call)</option>
+                  <option value="deep">Deep Scan (5 Sequential Calls)</option>
+                </select>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('package')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'package'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <FileCheck2 className="h-3.5 w-3.5" />
-            <span>4. Complete PPAP (PSW / SPC / MSA)</span>
-          </button>
+                {/* Auto-Balloon CTA */}
+                <button
+                  type="button"
+                  disabled={!drawing || Boolean(busyMsg)}
+                  onClick={runAutoBalloon}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50 md:py-1.5"
+                >
+                  {busyMsg ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  )}
+                  Auto-Balloon AI
+                </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('kb')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'kb'
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <Database className="h-3.5 w-3.5" />
-            <span>5. Knowledge Base</span>
-            <span
-              className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
-                activeTab === 'kb' ? 'bg-blue-500 text-white' : 'bg-slate-200 text-slate-700'
-              }`}
-            >
-              {instruments.length}
-            </span>
-          </button>
+                <div className="hidden h-5 w-px bg-slate-200 sm:block" />
 
-          <button
-            type="button"
-            onClick={() => setActiveTab('compare')}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
-              activeTab === 'compare'
-                ? 'bg-emerald-600 text-white shadow-xs'
-                : 'text-slate-600 hover:bg-slate-100'
-            }`}
-          >
-            <GitCompare className="h-3.5 w-3.5" />
-            <span>6. Compare</span>
-          </button>
+                {/* New Work, History, Save & Exports */}
+                <button
+                  type="button"
+                  onClick={handleStartNewWork}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5"
+                  title="Archive current work to History and start a fresh PPAP"
+                >
+                  <FilePlus2 className="h-3.5 w-3.5 text-blue-600" />
+                  New Work
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHistoryOpen(true)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5"
+                  title="View and restore saved work history"
+                >
+                  <History className="h-3.5 w-3.5 text-slate-500" />
+                  History ({workHistory.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={Boolean(busyMsg)}
+                  onClick={handleSaveToSupabase}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 md:py-1.5"
+                >
+                  <Save className="h-3.5 w-3.5 text-slate-500" />
+                  Save
+                </button>
+                <button
+                  type="button"
+                  disabled={!drawing}
+                  onClick={handleExportPng}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 md:py-1.5"
+                >
+                  <Download className="h-3.5 w-3.5 text-slate-500" />
+                  PNG
+                </button>
+                <button
+                  type="button"
+                  disabled={!drawing}
+                  onClick={handleExportPdf}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50 disabled:opacity-50 md:py-1.5"
+                >
+                  <FileText className="h-3.5 w-3.5 text-slate-500" />
+                  PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleExportExcel(false)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-emerald-700 md:py-1.5"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  Export Excel (.xlsx)
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setEditBarOpen(false)}
+                aria-expanded={true}
+                aria-controls="upper-edit-bar"
+                title="Collapse upper edit bar"
+                className="ml-auto inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition-colors hover:bg-slate-100 hover:text-slate-900"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+                <span>Hide Tools</span>
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 md:px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditBarOpen(true)}
+                  aria-expanded={false}
+                  aria-controls="upper-edit-bar"
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-100"
+                >
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+                  <span>Edit Tools</span>
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+                </button>
+                {(selectedLocalFile || drawing?.fileName) && (
+                  <span className="truncate text-xs font-medium text-slate-500">
+                    {selectedLocalFile || drawing?.fileName}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center gap-1.5">
+                {busyMsg && (
+                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700 sm:max-w-none sm:text-xs">
+                    <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
+                    <span className="truncate">{busyMsg}</span>
+                  </span>
+                )}
+                {toastMsg && !busyMsg && (
+                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 sm:max-w-none sm:text-xs">
+                    <CheckCircle2 className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{toastMsg}</span>
+                  </span>
+                )}
+                {errorMsg && (
+                  <span className="inline-flex max-w-44 items-center gap-1 truncate rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-semibold text-rose-700 sm:max-w-none sm:text-xs">
+                    <AlertCircle className="h-3 w-3 shrink-0" />
+                    <span className="truncate">{errorMsg}</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* Collapsible Mockup-Inspired Metadata Summary Card Strip */}
+        <div className="shrink-0 px-2.5 pt-2 md:px-3 md:pt-3">
+          <div className="rounded-xl border border-slate-200/80 bg-white shadow-2xs">
+            {metadataOpen ? (
+              <div
+                id="metadata-summary-bar"
+                className="flex flex-wrap items-center gap-x-4 gap-y-2.5 px-3 py-2.5 md:px-4"
+              >
+                <div className="grid w-full grid-cols-2 gap-3 sm:flex sm:w-auto sm:flex-wrap sm:items-center sm:gap-x-4 sm:gap-y-2">
+                  <label className="flex items-center gap-2">
+                    <Layers className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div className="flex min-w-0 flex-col">
+                      <span className="text-[10px] font-medium text-slate-400">Part No.</span>
+                      <input
+                        value={header.partNo}
+                        onChange={(e) => setHeader((h) => ({ ...h, partNo: e.target.value }))}
+                        placeholder="84101158"
+                        className="w-full bg-transparent font-mono text-xs font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:rounded focus:bg-slate-50 focus:outline-none sm:w-28"
+                      />
+                    </div>
+                  </label>
+
+                  <div className="hidden h-7 w-px bg-slate-200/80 sm:block" />
+
+                  <label className="col-span-2 flex min-w-0 items-center gap-2 sm:col-span-1">
+                    <Tag className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div className="flex min-w-0 flex-1 flex-col">
+                      <span className="text-[10px] font-medium text-slate-400">Part Name</span>
+                      <input
+                        value={header.partName}
+                        onChange={(e) => setHeader((h) => ({ ...h, partName: e.target.value }))}
+                        placeholder="BASE EYE Ø155 x 240 x Ø65 (MC)"
+                        className="w-full bg-transparent text-xs font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:rounded focus:bg-slate-50 focus:outline-none sm:w-64"
+                      />
+                    </div>
+                  </label>
+
+                  <div className="hidden h-7 w-px bg-slate-200/80 sm:block" />
+
+                  <label className="flex items-center gap-2">
+                    <Box className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div className="flex min-w-0 flex-col">
+                      <span className="text-[10px] font-medium text-slate-400">Model/Cast No.</span>
+                      <input
+                        value={header.modelNo}
+                        onChange={(e) => setHeader((h) => ({ ...h, modelNo: e.target.value }))}
+                        placeholder="14101158"
+                        className="w-full bg-transparent font-mono text-xs font-bold text-slate-900 placeholder:font-normal placeholder:text-slate-300 focus:rounded focus:bg-slate-50 focus:outline-none sm:w-24"
+                      />
+                    </div>
+                  </label>
+
+                  <div className="hidden h-7 w-px bg-slate-200/80 sm:block" />
+
+                  <label className="flex items-center gap-2">
+                    <FileText className="h-4 w-4 shrink-0 text-slate-400" />
+                    <div className="flex min-w-0 flex-col">
+                      <span className="text-[10px] font-medium text-slate-400">Rev.</span>
+                      <input
+                        value={header.drawingRev}
+                        onChange={(e) => setHeader((h) => ({ ...h, drawingRev: e.target.value }))}
+                        className="w-full bg-transparent font-mono text-xs font-bold text-slate-900 focus:rounded focus:bg-slate-50 focus:outline-none sm:w-12"
+                      />
+                    </div>
+                  </label>
+                </div>
+
+                <div className="ml-auto flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
+                  {editBarOpen && busyMsg && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-700">
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      {busyMsg}
+                    </span>
+                  )}
+                  {editBarOpen && toastMsg && !busyMsg && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700">
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      {toastMsg}
+                    </span>
+                  )}
+                  {editBarOpen && errorMsg && (
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      {errorMsg}
+                    </span>
+                  )}
+
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleGeneralTol(!applyGeneralTol)}
+                      aria-pressed={applyGeneralTol}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors ${
+                        applyGeneralTol
+                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100/70'
+                          : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100'
+                      }`}
+                    >
+                      <CheckCircle2
+                        className={`h-3.5 w-3.5 ${
+                          applyGeneralTol ? 'text-emerald-600' : 'text-slate-400'
+                        }`}
+                      />
+                      <span>
+                        {header.generalTolDistance != null
+                          ? `General Tol (±${header.generalTolDistance})`
+                          : 'General Tol (Verify!)'}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setMetadataOpen(false)}
+                      aria-expanded={true}
+                      aria-controls="metadata-summary-bar"
+                      title="Collapse part info"
+                      className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                    >
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+                <button
+                  type="button"
+                  onClick={() => setMetadataOpen(true)}
+                  aria-expanded={false}
+                  aria-controls="metadata-summary-bar"
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                  <span className="shrink-0 font-mono text-xs font-bold text-slate-900">
+                    {header.partNo || 'No Part No'}
+                  </span>
+                  {header.partName && (
+                    <span className="truncate text-xs text-slate-500">· {header.partName}</span>
+                  )}
+                  {header.drawingRev && (
+                    <span className="hidden shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600 sm:inline">
+                      Rev {header.drawingRev}
+                    </span>
+                  )}
+                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => handleToggleGeneralTol(!applyGeneralTol)}
+                    aria-pressed={applyGeneralTol}
+                    className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors ${
+                      applyGeneralTol
+                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                        : 'border-slate-200 bg-slate-50 text-slate-500'
+                    }`}
+                  >
+                    <CheckCircle2 className="h-3 w-3" />
+                    <span>
+                      {header.generalTolDistance != null ? `±${header.generalTolDistance}` : 'Tol'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMetadataOpen(true)}
+                    aria-expanded={false}
+                    aria-controls="metadata-summary-bar"
+                    title="Expand part info"
+                    className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-1 text-slate-500 hover:bg-slate-100"
+                  >
+                    <ChevronDown className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
-      </nav>
 
-      {/* Main Workspace */}
+        {/* Main Workspace */}
       {activeTab === 'drawing' && (
-        <main className="grid min-h-0 flex-1 grid-cols-1 gap-3 p-3 lg:grid-cols-12">
-          <section className="min-h-0 lg:col-span-6">
+        <main className="flex min-h-0 flex-1 flex-col gap-2 p-2.5 md:p-3 lg:grid lg:grid-cols-12 lg:gap-3">
+          {/* Mobile / Tablet Drawing vs Table Switcher */}
+          <div className="flex shrink-0 items-center rounded-xl border border-slate-200/80 bg-white p-1 shadow-2xs lg:hidden">
+            <button
+              type="button"
+              onClick={() => setMobileDrawingView('canvas')}
+              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
+                mobileDrawingView === 'canvas'
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <ImageIcon className="h-3.5 w-3.5" />
+              Drawing Canvas
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileDrawingView('table')}
+              className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-xs font-semibold transition-colors ${
+                mobileDrawingView === 'table'
+                  ? 'bg-blue-600 text-white shadow-2xs'
+                  : 'text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+              Dimensions ({numberedBalloonCount})
+            </button>
+          </div>
+
+          <section
+            className={`min-h-0 flex-1 lg:col-span-6 lg:block ${
+              mobileDrawingView === 'canvas' ? 'block' : 'hidden'
+            }`}
+          >
             <BalloonCanvas
               drawing={drawing}
               balloons={balloons}
@@ -1415,7 +1813,11 @@ export default function App() {
               onRotateDrawing={handleRotateDrawing}
             />
           </section>
-          <section className="min-h-0 lg:col-span-6">
+          <section
+            className={`min-h-0 flex-1 lg:col-span-6 lg:block ${
+              mobileDrawingView === 'table' ? 'block' : 'hidden'
+            }`}
+          >
             <DimensionalTable
               balloons={balloons}
               selectedId={selectedId}
@@ -1456,6 +1858,7 @@ export default function App() {
             material={header.material}
             steps={processSteps}
             balloons={balloons}
+            instruments={instruments}
             fmeaLibrary={fmeaLibrary}
             toolingLibrary={toolingLibrary}
             pfmeaRows={pfmeaRows}
@@ -1515,6 +1918,216 @@ export default function App() {
         <main className="min-h-0 flex-1 overflow-hidden">
           <ComparePanel header={header} balloons={balloons} processSteps={processSteps} />
         </main>
+      )}
+      {activeTab === 'admin' && isAdmin && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <AdminDashboardPanel />
+        </main>
+      )}
+
+        {/* Mobile Bottom Navigation Footer */}
+        <nav
+          aria-label="Mobile PPAP Navigation"
+          className="shrink-0 border-t border-slate-800 bg-[#0F172A] px-1 pt-1 pb-[calc(0.25rem+env(safe-area-inset-bottom))] md:hidden"
+        >
+          <div className="grid grid-cols-5 gap-1">
+            {[
+              {
+                id: 'drawing' as const,
+                label: 'Drawing',
+                icon: Crosshair,
+                badge: numberedBalloonCount > 0 ? String(numberedBalloonCount) : undefined,
+              },
+              {
+                id: 'pfd' as const,
+                label: 'Flow',
+                icon: GitBranch,
+                badge: processSteps.length > 0 ? String(processSteps.length) : undefined,
+              },
+              {
+                id: 'pfmea_cp' as const,
+                label: 'PFMEA',
+                icon: ShieldAlert,
+                badge: controlPlanRows.length > 0 ? String(controlPlanRows.length) : undefined,
+              },
+              {
+                id: 'package' as const,
+                label: 'PPAP',
+                icon: FileCheck2,
+              },
+            ].map((item) => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setActiveTab(item.id);
+                    setMobileMoreOpen(false);
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
+                    isActive
+                      ? 'bg-white text-blue-600 shadow-xs'
+                      : 'text-slate-400 hover:bg-white/10 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-[18px] w-[18px]" />
+                  <span className="truncate leading-none">{item.label}</span>
+                  {item.badge && (
+                    <span
+                      className={`absolute top-1 right-1.5 min-w-[16px] rounded-full px-1 py-px text-center text-[9px] font-bold leading-tight ${
+                        isActive ? 'bg-blue-600 text-white' : 'bg-slate-700 text-slate-200'
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+
+            <button
+              type="button"
+              onClick={() => setMobileMoreOpen((o) => !o)}
+              aria-expanded={mobileMoreOpen}
+              aria-label="More navigation steps and account"
+              className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
+                mobileMoreOpen || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
+                  ? 'bg-white text-blue-600 shadow-xs'
+                  : 'text-slate-400 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <MoreHorizontal className="h-[18px] w-[18px]" />
+              <span className="truncate leading-none">More</span>
+            </button>
+          </div>
+        </nav>
+      </div>
+
+      {/* Mobile More Navigation & Account Bottom Sheet */}
+      {mobileMoreOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end bg-slate-900/50 backdrop-blur-[1px] md:hidden"
+          onClick={() => setMobileMoreOpen(false)}
+        >
+          <div
+            className="w-full rounded-t-2xl bg-white px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-slate-200" />
+            <div className="mb-3 flex items-center justify-between">
+              <h2 className="text-sm font-bold text-slate-900">More Steps &amp; Workspace</h2>
+              <button
+                type="button"
+                onClick={() => setMobileMoreOpen(false)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                aria-label="Close menu"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('kb');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'kb'
+                    ? 'bg-blue-50 text-blue-700'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Database className="h-4 w-4" />
+                  5. Knowledge Base
+                </span>
+                <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-bold text-slate-600 shadow-2xs">
+                  {instruments.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('compare');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'compare'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <GitCompare className="h-4 w-4" />
+                  6. Compare
+                </span>
+              </button>
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('admin');
+                    setMobileMoreOpen(false);
+                  }}
+                  className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                    activeTab === 'admin'
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Activity className="h-4 w-4" />
+                    Admin Dashboard
+                  </span>
+                </button>
+              )}
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditBarOpen((v) => !v);
+                  setMobileMoreOpen(false);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+                {editBarOpen ? 'Hide Edit Bar' : 'Show Edit Bar'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMetadataOpen((v) => !v);
+                  setMobileMoreOpen(false);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-700"
+              >
+                <Layers className="h-3.5 w-3.5 text-blue-600" />
+                {metadataOpen ? 'Hide Part Info' : 'Show Part Info'}
+              </button>
+            </div>
+
+            <div className="mt-3 flex items-center gap-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+              <UserButton />
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-xs font-bold text-slate-900">
+                  {clerkUser?.fullName || clerkUser?.username || 'Workspace User'}
+                </div>
+                <div className="truncate text-[11px] text-slate-500">
+                  {clerkUser?.primaryEmailAddress?.emailAddress || ''}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Work History Slide-Over Drawer */}

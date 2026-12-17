@@ -410,9 +410,15 @@ export function recommendGageAndLC(
   parameter: string,
   rawText: string,
   nomNum: number | null = null,
-  threadType: 'internal' | 'external' | '' = ''
+  threadType: 'internal' | 'external' | '' = '',
+  isReference = false
 ): { measuringMethod: string; leastCount: string } {
   const p = `${parameter} ${rawText}`.toLowerCase();
+
+  // 0. Unmachined raw forging / casting reference dimensions at Incoming Inspection -> Vernier Caliper
+  if (isReference && (featureType === 'length' || featureType === 'center_distance' || featureType === 'outer_diameter')) {
+    return { measuringMethod: 'Vernier Caliper', leastCount: 'LC: 0.01' };
+  }
 
   // 1. Process / Metallurgical specs (never ordinary Vernier/Depth gages)
   if (featureType === 'process') {

@@ -8,6 +8,9 @@ import {
   EyeOff,
   RotateCcw,
   RotateCw,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { BalloonItem, RenderedDrawing } from '../types';
 import { nearestEdgePoint } from '../lib/balloonPlacer';
@@ -33,6 +36,9 @@ export const BalloonCanvas: React.FC<Props> = ({
 }) => {
   const [zoom, setZoom] = useState(1);
   const [addMode, setAddMode] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 640 : true
+  );
   const [showBoxes, setShowBoxes] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
@@ -87,94 +93,135 @@ export const BalloonCanvas: React.FC<Props> = ({
 
   return (
     <div className="flex h-full flex-col overflow-hidden rounded-xl border border-slate-200 bg-slate-100 shadow-xs">
-      {/* Canvas Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white px-3 py-2">
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.25).toFixed(2)))}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Zoom out"
-          >
-            <ZoomOut className="h-3.5 w-3.5" />
-          </button>
-          <span className="min-w-12 text-center text-xs font-semibold text-slate-600">
-            {Math.round(zoom * 100)}%
-          </span>
-          <button
-            type="button"
-            onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Zoom in"
-          >
-            <ZoomIn className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setZoom(1)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Reset zoom"
-          >
-            <Maximize2 className="h-3.5 w-3.5" />
-            Fit
-          </button>
+      {/* Collapsible Canvas Toolbar */}
+      <div className="border-b border-slate-200 bg-white">
+        {toolsOpen ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.max(0.6, +(z - 0.25).toFixed(2)))}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Zoom out"
+              >
+                <ZoomOut className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-11 text-center text-xs font-semibold text-slate-600">
+                {Math.round(zoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)))}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Zoom in"
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom(1)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Reset zoom"
+              >
+                <Maximize2 className="h-3.5 w-3.5" />
+                Fit
+              </button>
 
-          <div className="mx-1 h-4 w-px bg-slate-200" />
+              <div className="mx-1 hidden h-4 w-px bg-slate-200 sm:block" />
 
-          <button
-            type="button"
-            onClick={() => onRotateDrawing(-90)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Rotate 90° counter-clockwise before running AI"
-          >
-            <RotateCcw className="h-3.5 w-3.5" />
-            -90°
-          </button>
-          <button
-            type="button"
-            onClick={() => onRotateDrawing(90)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Rotate 90° clockwise before running AI"
-          >
-            <RotateCw className="h-3.5 w-3.5" />
-            +90°
-          </button>
-          <button
-            type="button"
-            onClick={() => onRotateDrawing(180)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
-            title="Rotate 180° before running AI"
-          >
-            180°
-          </button>
-        </div>
+              <button
+                type="button"
+                onClick={() => onRotateDrawing(-90)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Rotate 90° counter-clockwise before running AI"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                -90°
+              </button>
+              <button
+                type="button"
+                onClick={() => onRotateDrawing(90)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Rotate 90° clockwise before running AI"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+                +90°
+              </button>
+              <button
+                type="button"
+                onClick={() => onRotateDrawing(180)}
+                className="inline-flex items-center gap-1 rounded-md border border-slate-200 px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                title="Rotate 180° before running AI"
+              >
+                180°
+              </button>
+            </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setShowBoxes((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition ${
-              showBoxes
-                ? 'border-amber-300 bg-amber-50 text-amber-800'
-                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            {showBoxes ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            AI Boxes
-          </button>
-          <button
-            type="button"
-            onClick={() => setAddMode((v) => !v)}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition ${
-              addMode
-                ? 'bg-blue-600 text-white shadow-xs'
-                : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
-            }`}
-          >
-            <PlusCircle className="h-3.5 w-3.5" />
-            {addMode ? 'Click Drawing to Place…' : 'Add Balloon'}
-          </button>
-        </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowBoxes((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors ${
+                  showBoxes
+                    ? 'border-amber-300 bg-amber-50 text-amber-800'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {showBoxes ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+                AI Boxes
+              </button>
+              <button
+                type="button"
+                onClick={() => setAddMode((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                  addMode
+                    ? 'bg-blue-600 text-white shadow-xs'
+                    : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
+                }`}
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                {addMode ? 'Tap Drawing to Place…' : 'Add Balloon'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setToolsOpen(false)}
+                aria-expanded={true}
+                title="Collapse canvas controls"
+                className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 p-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+            <button
+              type="button"
+              onClick={() => setToolsOpen(true)}
+              aria-expanded={false}
+              className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+              <span>Canvas Controls</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+            </button>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-semibold text-slate-500">{Math.round(zoom * 100)}%</span>
+              <button
+                type="button"
+                onClick={() => setAddMode((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-semibold ${
+                  addMode
+                    ? 'bg-blue-600 text-white'
+                    : 'border border-blue-200 bg-blue-50 text-blue-700'
+                }`}
+              >
+                <PlusCircle className="h-3.5 w-3.5" />
+                {addMode ? 'Placing…' : 'Add'}
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Scrollable Drawing Viewport */}

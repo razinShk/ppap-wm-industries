@@ -150,17 +150,18 @@ function matchToolingLibrary(
   if (fType === 'thread' || isSmallDrillHole || (opLow.includes('drill') && !opLow.includes('cross bore') && fType !== 'center_distance' && fType !== 'length')) {
     const hit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('drill')));
     if (fType === 'thread') {
+      // Never copy 900 RPM / 80 feed center-drill speeds onto a rigid tap!
       return {
-        toolingInsert: `${balloon?.specification || 'M10x1.5'} Tap`,
-        cuttingSpeedRpm: hit?.cuttingSpeedRpm || '900',
-        feedMmRev: hit?.feedMmRev || '80',
-        insertChangeFreq: hit?.insertChangeFreq || '60',
+        toolingInsert: 'Standard Tooling',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
         controlMethod: 'First-Piece Setup Inspection Report',
         reactionPlan: 'Replace worn tap and re-check previous 5 parts with Thread Plug Gauge',
       };
     }
     return {
-      toolingInsert: isSmallDrillHole ? `Ø${nomVal} Drill / B4 Center Drill` : hit?.toolingInsert || 'Standard Tooling',
+      toolingInsert: isSmallDrillHole ? 'B4 CENTER DRILL / HSS Drill' : hit?.toolingInsert || 'Standard Tooling',
       cuttingSpeedRpm: hit?.cuttingSpeedRpm || '900',
       feedMmRev: hit?.feedMmRev || '80',
       insertChangeFreq: hit?.insertChangeFreq || '60',
@@ -170,14 +171,17 @@ function matchToolingLibrary(
   }
 
   // 3. Surface finish / Radius / Chamfer / GD&T — controlled by machine tooling, no separate insert change
-  if (fType === 'surface_finish' || fType === 'radius' || fType === 'chamfer') {
+  if (fType === 'surface_finish' || fType === 'radius' || fType === 'chamfer' || fType === 'gdt') {
     return {
-      toolingInsert: 'Standard Tooling',
+      toolingInsert: fType === 'radius' && opLow.includes('pin') ? 'Forming Tool' : 'Standard Tooling',
       cuttingSpeedRpm: 'N/A',
       feedMmRev: 'N/A',
       insertChangeFreq: 'N/A',
       controlMethod: 'First-Piece Setup Inspection Report',
-      reactionPlan: 'Check insert wear, replace insert, and re-verify surface/profile',
+      reactionPlan:
+        fType === 'gdt'
+          ? 'Check fixture locator / clamping alignment and re-verify first piece'
+          : 'Check insert wear, replace insert, and re-verify surface/profile',
     };
   }
 
@@ -190,13 +194,13 @@ function matchToolingLibrary(
     opLow.includes('milling')
   ) {
     const hmcHit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('hmc')));
-    if (fType === 'inner_diameter' || fType === 'bore' || fType === 'gdt') {
+    if (fType === 'inner_diameter' || fType === 'bore') {
       return {
         toolingInsert: 'Fine Boring Bar / Standard Tooling',
         cuttingSpeedRpm: 'N/A',
         feedMmRev: 'N/A',
         insertChangeFreq: 'N/A',
-        controlMethod: 'First-Piece Setup Inspection Report / Stagewise Inspection Report',
+        controlMethod: 'First-Piece Setup Inspection Report / In-Process Inspection Report (Y)',
         reactionPlan: 'Check fixture locator, adjust boring bar offset, and re-verify 100% since last good check',
       };
     }
@@ -224,7 +228,26 @@ function matchToolingLibrary(
 
   // 5. Pin Dia Finish / Grinding
   if (opLow.includes('pin') || opLow.includes('grind')) {
-    return fromLib(library.find((t) => t.operation_name.toLowerCase().includes('pin')));
+    if (fType === 'outer_diameter') {
+      return (
+        fromLib(library.find((t) => t.operation_name.toLowerCase().includes('pin'))) || {
+          toolingInsert: 'VNMG 0.4',
+          cuttingSpeedRpm: '550',
+          feedMmRev: '0.15',
+          insertChangeFreq: '60',
+          controlMethod: 'First-Piece Setup Inspection Report / In-Process Inspection Report (Y)',
+          reactionPlan: 'Adjust CNC wear offset and verify cylindricity/runout',
+        }
+      );
+    }
+    return {
+      toolingInsert: 'Standard Tooling',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Halt machine setup, adjust parameters, and re-approve setup',
+    };
   }
 
   // 6. CNC Turning / ID Rough Turning
@@ -385,14 +408,26 @@ export function deterministicPfdAnchors(
       }
     }
 
+    // Never numeric-anchor angles (e.g. 60° colliding with 60.0 pin length), GD&T, radii, chamfers, surface finish, or process notes
+    if (
+      ['angle', 'gdt', 'surface_finish', 'radius', 'chamfer', 'process', 'thread'].includes(b.featureType)
+    ) {
+      continue;
+    }
+
     const numMatch = rawNom.replace(/[ØøR]/gi, '').match(/^\d+(?:\.\d+)?/);
     if (!numMatch) continue;
     const val = parseFloat(numMatch[0]);
-    if (!Number.isFinite(val) || val < 6) continue; // skip tiny integers like 1, 2, 3 that collide with tolerances
+    if (!Number.isFinite(val) || val < 15) continue; // skip small integers like 1..14 that collide with tolerances/depths/threads
 
-    // Find PFD steps whose productChars explicitly mention this exact numeric value
+    // Find PFD steps whose productChars explicitly mention this exact nominal (excluding thread sizes like M10, Ra values, and ± tolerances)
     const hits = mfgSteps.filter((s) => {
-      const nums = (s.productChars.match(/\d+(?:\.\d+)?/g) || []).map((x) => parseFloat(x));
+      const cleaned = (s.productChars || '')
+        .replace(/[±]\s*\d+(?:\.\d+)?/g, ' ')
+        .replace(/[+-]\s*\d+(?:\.\d+)?\s*\/\s*[+-]?\s*\d+(?:\.\d+)?/g, ' ')
+        .replace(/\bM\d+(?:\.\d+)?(?:x\d+(?:\.\d+)?)?/gi, ' ')
+        .replace(/\bRa\s*\d+(?:\.\d+)?/gi, ' ');
+      const nums = (cleaned.match(/\d+(?:\.\d+)?/g) || []).map((x) => parseFloat(x));
       return nums.some((n) => Math.abs(n - val) < 1e-4);
     });
     if (hits.length === 1) {
@@ -421,6 +456,39 @@ export function isControlPlanSyncedWithPfd(
   );
   if (actualSet.size !== expectedOps.length) return false;
   return expectedOps.every((k) => actualSet.has(k));
+}
+
+/**
+ * Orders characteristics within a machining operation in natural CNC/HMC shop-floor sequence:
+ * 1. Primary Facing / Milling Lengths & Center Distances (carries primary facing/milling insert CNMG / NNMU)
+ * 2. Main Bores / ODs (> Ø16mm) -> Associated Depths -> Radii/Chamfers -> GD&T
+ * 3. Drilled Holes (<= Ø16mm) -> Drill Depths -> Threads / Taps
+ * 4. Surface Finish & Process checks (inspected after machining passes complete)
+ */
+function machiningSequenceRank(b: BalloonItem): number {
+  const nom = parseFloat((b.nominal || b.specification || '').replace(/[^\d.]/g, ''));
+  const pLow = (b.parameter || '').toLowerCase();
+  const f = b.featureType;
+
+  if (f === 'length') return 10;
+  // Rank boss spot-face ("Centre to Flat") with the grease-port/drill group so primary milled faces (105, 118) carry NNMU 0.8
+  if (f === 'center_distance' && /flat|boss|spot/i.test(pLow)) return 48;
+  if (f === 'center_distance') return 15;
+  if (f === 'outer_diameter') return 20;
+  if ((f === 'inner_diameter' || f === 'bore') && (!Number.isFinite(nom) || nom > 16)) {
+    return b.ctq ? 24 : 26; // Finish CTQ C-Bore / Cross-Bore first (carries TNMG 0.4), then secondary Through ID
+  }
+  if (f === 'radius' || f === 'chamfer' || f === 'angle') return 30;
+  if (f === 'depth' && !pLow.includes('drill') && (!Number.isFinite(nom) || nom > 25)) return 32;
+  if (f === 'gdt') return 35;
+  if ((f === 'inner_diameter' || f === 'bore') && Number.isFinite(nom) && nom <= 16) {
+    return 50 + (nom || 0) * 0.01; // Group Ø8.5 -> Ø11 together in ascending drill size
+  }
+  if (f === 'depth') return 55; // Drill depth right after drills
+  if (f === 'thread') return 60; // Tap right after drill & drill depth
+  if (f === 'surface_finish') return 80;
+  if (f === 'process') return 85;
+  return 70;
 }
 
 function formatControlPlanSpec(b: BalloonItem, generalTolDistance?: number | null): string {
@@ -468,7 +536,13 @@ export function generateControlPlanFromKnowledgeBase(
     const opLow = opDesc.toLowerCase();
     const machineStation = normalizeMachineForStep(step);
     const opReactionPlan = getOperationReactionPlan(step);
-    const stepBalloons = numbered.filter((b) => String(b.operationNo) === opStr);
+    const stepBalloons = numbered
+      .filter((b) => String(b.operationNo) === opStr)
+      .sort((a, b) => {
+        const diff = machiningSequenceRank(a) - machiningSequenceRank(b);
+        if (Math.abs(diff) > 1e-4) return diff;
+        return a.sortOrder - b.sortOrder;
+      });
 
     const isInitialIncoming =
       step.step === firstStepNo && (opLow.includes('incoming') || opLow.includes('inward') || opLow.includes('receiv'));
@@ -518,7 +592,27 @@ export function generateControlPlanFromKnowledgeBase(
           }
         }
 
-        const useHourlyY = !isInitialIncoming && !isMidRouteOutsourced && (isTightOrCtq || (pfdMentionsInProcessY && (b.featureType === 'inner_diameter' || b.featureType === 'bore') && b.measuringMethod.toLowerCase().includes('bore')));
+        // Hourly In-Process (Y) applies to CTQ/tight dimensional features (bores, ODs, threads, grooves) — NOT GD&T or reference dims
+        const isDimensionalForHourly =
+          !b.isReference &&
+          ['inner_diameter', 'bore', 'outer_diameter', 'thread'].includes(b.featureType);
+        const useHourlyY =
+          !isInitialIncoming &&
+          !isMidRouteOutsourced &&
+          isDimensionalForHourly &&
+          (isTightOrCtq ||
+            (pfdMentionsInProcessY &&
+              (b.featureType === 'inner_diameter' || b.featureType === 'bore') &&
+              b.measuringMethod.toLowerCase().includes('bore')));
+
+        const incomingSpec = (() => {
+          const base = (b.specification || '').trim() || '-';
+          if (!isInitialIncoming) return formatControlPlanSpec(b, header?.generalTolDistance);
+          const hasExplicitTol = /[±/]|\+\/-/.test(base);
+          if (hasExplicitTol) return base;
+          const castRef = header?.modelNo ? `Forging Drg ${header.modelNo}` : 'Forging Drg';
+          return `${base} (Ref — ${castRef})`;
+        })();
 
         rows.push({
           id: crypto.randomUUID(),
@@ -527,15 +621,16 @@ export function generateControlPlanFromKnowledgeBase(
           machineStation,
           balloonNo: b.balloonNo,
           productChar: b.parameter,
-          specTolerance: isInitialIncoming
-            ? b.specification
-            : formatControlPlanSpec(b, header?.generalTolDistance),
+          specTolerance: incomingSpec,
           specialChar: b.ctq || '',
           toolingInsert: toolName,
           cuttingSpeedRpm: rpm,
           feedMmRev: feed,
           insertChangeFreq: freq,
-          evaluationTechnique: b.measuringMethod || 'Vernier Caliper',
+          // All 10 manual WM Industries Control Plans use Vernier Caliper for Op 10 Incoming dimensional checks
+          evaluationTechnique: isInitialIncoming
+            ? 'Vernier Caliper'
+            : b.measuringMethod || 'Vernier Caliper',
           sampleSize: isInitialIncoming || isMidRouteOutsourced ? 'As per SP' : useHourlyY ? '1/Hr' : 'First piece',
           responsibility:
             isInitialIncoming || isMidRouteOutsourced

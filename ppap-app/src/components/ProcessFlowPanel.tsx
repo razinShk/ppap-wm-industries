@@ -12,6 +12,9 @@ import {
   Layers,
   FileSpreadsheet,
   FolderOpen,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type { BalloonItem, PfdSymbol, ProcessFlowStep, ProcessFlowTemplate } from '../types';
 import { renderDrawingFile } from '../lib/pdfRenderer';
@@ -58,6 +61,10 @@ export const ProcessFlowPanel: React.FC<Props> = ({
 }) => {
   const [busy, setBusy] = useState<string | null>(null);
   const [filterUnmapped, setFilterUnmapped] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth >= 768 : true
+  );
+  const [mobilePane, setMobilePane] = useState<'ops' | 'mapping'>('ops');
   const [extractedPfds, setExtractedPfds] = useState<
     Array<{ workbook: string; fileName: string; relPath: string }>
   >([]);
@@ -208,117 +215,193 @@ export const ProcessFlowPanel: React.FC<Props> = ({
   }
 
   return (
-    <div className="flex h-full flex-col gap-3 p-3">
-      {/* Top Action Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
-        <div className="flex flex-wrap items-center gap-2">
-          {extractedPfds.length > 0 && (
-            <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5">
-              <FolderOpen className="h-3.5 w-3.5 text-emerald-700" />
-              <select
-                defaultValue=""
-                onChange={(e) => {
-                  const rel = e.target.value;
-                  const found = extractedPfds.find((x) => x.relPath === rel);
-                  if (found) loadExtractedPfd(found.relPath, found.workbook);
-                  e.target.value = '';
-                }}
-                className="max-w-60 bg-transparent text-xs font-semibold text-emerald-900 focus:outline-none"
-              >
-                <option value="">Load PFD from Extracted PPAPs ({extractedPfds.length})…</option>
-                {extractedPfds.map((f) => (
-                  <option key={f.relPath} value={f.relPath}>
-                    {f.workbook}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
-
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
-            <Layers className="h-3.5 w-3.5 text-blue-600" />
-            <select
-              defaultValue=""
-              onChange={(e) => {
-                if (e.target.value) applyTemplate(e.target.value);
-                e.target.value = '';
-              }}
-              className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none"
-            >
-              <option value="">Standard Templates ({templates.length})…</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.template_name}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
-            <Upload className="h-3.5 w-3.5" />
-            Upload PFD (PDF / PNG / XLSX)
-            <input
-              type="file"
-              accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv,.txt"
-              onChange={handleUploadPfd}
-              className="hidden"
-            />
-          </label>
-
-          <button
-            type="button"
-            onClick={addStep}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            Add Step
-          </button>
-        </div>
-
-        <div className="flex items-center gap-3">
-          {numberedBalloons.length > 0 && (
-            <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
-                mappedCount === numberedBalloons.length
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-amber-100 text-amber-800'
-              }`}
-            >
-              {mappedCount === numberedBalloons.length ? (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              ) : (
-                <AlertTriangle className="h-3.5 w-3.5" />
+    <div className="flex h-full flex-col gap-2.5 p-2.5 md:gap-3 md:p-3">
+      {/* Collapsible Top Action Strip */}
+      <div className="shrink-0 rounded-xl border border-slate-200 bg-white shadow-2xs">
+        {actionsOpen ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 md:px-4">
+            <div className="flex flex-wrap items-center gap-2">
+              {extractedPfds.length > 0 && (
+                <div className="flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5">
+                  <FolderOpen className="h-3.5 w-3.5 text-emerald-700" />
+                  <select
+                    defaultValue=""
+                    onChange={(e) => {
+                      const rel = e.target.value;
+                      const found = extractedPfds.find((x) => x.relPath === rel);
+                      if (found) loadExtractedPfd(found.relPath, found.workbook);
+                      e.target.value = '';
+                    }}
+                    className="max-w-52 bg-transparent text-xs font-semibold text-emerald-900 focus:outline-none sm:max-w-60"
+                  >
+                    <option value="">Load PFD from Extracted PPAPs ({extractedPfds.length})…</option>
+                    {extractedPfds.map((f) => (
+                      <option key={f.relPath} value={f.relPath}>
+                        {f.workbook}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
-              {mappedCount} / {numberedBalloons.length} Balloons Mapped
-            </span>
-          )}
 
-          <button
-            type="button"
-            disabled={steps.length === 0}
-            onClick={onExportPfd}
-            className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5" />
-            Export PFD (.xlsx)
-          </button>
+              <div className="flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5">
+                <Layers className="h-3.5 w-3.5 text-blue-600" />
+                <select
+                  defaultValue=""
+                  onChange={(e) => {
+                    if (e.target.value) applyTemplate(e.target.value);
+                    e.target.value = '';
+                  }}
+                  className="bg-transparent text-xs font-semibold text-slate-700 focus:outline-none"
+                >
+                  <option value="">Standard Templates ({templates.length})…</option>
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.template_name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <button
-            type="button"
-            disabled={Boolean(busy) || steps.length === 0 || numberedBalloons.length === 0}
-            onClick={handleAutoMap}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-            {busy || 'Auto-Map Balloons to Ops (AI)'}
-          </button>
-        </div>
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                <Upload className="h-3.5 w-3.5" />
+                Upload PFD
+                <input
+                  type="file"
+                  accept=".pdf,.png,.jpg,.jpeg,.xlsx,.csv,.txt"
+                  onChange={handleUploadPfd}
+                  className="hidden"
+                />
+              </label>
+
+              <button
+                type="button"
+                onClick={addStep}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Step
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {numberedBalloons.length > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+                    mappedCount === numberedBalloons.length
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {mappedCount === numberedBalloons.length ? (
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                  ) : (
+                    <AlertTriangle className="h-3.5 w-3.5" />
+                  )}
+                  {mappedCount} / {numberedBalloons.length} Mapped
+                </span>
+              )}
+
+              <button
+                type="button"
+                disabled={steps.length === 0}
+                onClick={onExportPfd}
+                className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5" />
+                Export PFD
+              </button>
+
+              <button
+                type="button"
+                disabled={Boolean(busy) || steps.length === 0 || numberedBalloons.length === 0}
+                onClick={handleAutoMap}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
+                {busy || 'Auto-Map AI'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActionsOpen(false)}
+                aria-expanded={true}
+                title="Collapse PFD actions"
+                className="inline-flex items-center justify-center rounded-lg border border-slate-200 bg-slate-50 p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <ChevronUp className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 px-3 py-1.5">
+            <button
+              type="button"
+              onClick={() => setActionsOpen(true)}
+              aria-expanded={false}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+              <span>PFD Actions</span>
+              <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
+            </button>
+
+            <div className="flex items-center gap-1.5">
+              {numberedBalloons.length > 0 && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                    mappedCount === numberedBalloons.length
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  {mappedCount}/{numberedBalloons.length}
+                </span>
+              )}
+              <button
+                type="button"
+                disabled={Boolean(busy) || steps.length === 0 || numberedBalloons.length === 0}
+                onClick={handleAutoMap}
+                className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-xs font-semibold text-white disabled:opacity-50"
+              >
+                {busy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Sparkles className="h-3 w-3" />}
+                Auto-Map
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Mobile / Tablet Pane Switcher */}
+      <div className="flex shrink-0 items-center rounded-xl border border-slate-200 bg-white p-1 shadow-2xs lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobilePane('ops')}
+          className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+            mobilePane === 'ops' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-600'
+          }`}
+        >
+          Operations ({steps.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setMobilePane('mapping')}
+          className={`flex-1 rounded-lg py-2 text-xs font-semibold transition-colors ${
+            mobilePane === 'mapping' ? 'bg-blue-600 text-white shadow-2xs' : 'text-slate-600'
+          }`}
+        >
+          Balloon Mapping ({mappedCount}/{numberedBalloons.length})
+        </button>
       </div>
 
       {/* Main 2-Column Split: Process Flow Steps (Left) & Balloon Mapping (Right) */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
+      <div className="flex min-h-0 flex-1 flex-col gap-3 lg:grid lg:grid-cols-12">
         {/* Left: Process Flow Operations */}
-        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-7">
+        <section
+          className={`min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-7 lg:flex ${
+            mobilePane === 'ops' ? 'flex' : 'hidden'
+          }`}
+        >
           <div className="border-b border-slate-200 px-4 py-2.5">
             <h2 className="text-sm font-bold text-slate-800">
               Process Flow Diagram <span className="font-normal text-slate-500">({steps.length} operations)</span>
@@ -428,7 +511,11 @@ export const ProcessFlowPanel: React.FC<Props> = ({
         </section>
 
         {/* Right: Balloon-to-Operation Mapping */}
-        <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-5">
+        <section
+          className={`min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs lg:col-span-5 lg:flex ${
+            mobilePane === 'mapping' ? 'flex' : 'hidden'
+          }`}
+        >
           <div className="flex items-center justify-between border-b border-slate-200 px-4 py-2.5">
             <div>
               <h2 className="text-sm font-bold text-slate-800">Balloon → Operation Mapping</h2>

@@ -1,6 +1,45 @@
 @import "tailwindcss";
 
-html, body, #root {
+:root {
+  --surface-page: #f8fafc;
+  --surface-panel: #ffffff;
+  --surface-subtle: #f1f5f9;
+  --ink-primary: #0f172a;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
+  --border-subtle: #e2e8f0;
+  --border-strong: #94a3b8;
+  --accent-brand: #1d4ed8;
+  --accent-brand-hover: #1e40af;
+  --accent-signal: #059669;
+  --focus-ring: #1d4ed8;
+}
+
+html,
+body {
   height: 100%;
   margin: 0;
+  overflow-x: clip;
+  background-color: var(--surface-page);
+  color: var(--ink-primary);
+}
+
+#root {
+  min-height: 100%;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

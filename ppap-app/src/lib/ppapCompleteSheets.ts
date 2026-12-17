@@ -193,7 +193,7 @@ export function addControlPlanSheet(
     'Special Char.',
     'Tooling / Insert Name',
     'Cutting Speed (RPM)',
-    'Feed (mm/rev)',
+    'Feed (mm/rev or mm/min)',
     'Insert Change Freq',
     'Evaluation Technique',
     'Sample Size',
