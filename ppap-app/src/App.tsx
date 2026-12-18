@@ -97,6 +97,11 @@ import { ComparePanel } from './components/ComparePanel';
 import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
+import {
+  deletePersistedDrawing,
+  loadPersistedDrawing,
+  savePersistedDrawing,
+} from './lib/drawingStore';
 
 function todayDDMMYYYY() {
   const d = new Date();
@@ -394,28 +399,43 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    fetch('/api/local-drawings')
-      .then((r) => (r.ok ? r.json() : { files: [] }))
-      .then(async (d) => {
+    let cancelled = false;
+    (async () => {
+      let restored = false;
+      try {
+        const r = await fetch('/api/local-drawings');
+        const d = r.ok ? await r.json() : { files: [] };
         const files: string[] = d.files || [];
-        setLocalFiles(files);
+        if (!cancelled) setLocalFiles(files);
         // Restore rendered drawing canvas if the saved local file exists
         if (initialSession?.selectedLocalFile && files.includes(initialSession.selectedLocalFile)) {
-          try {
-            const res = await fetch(
-              `/api/local-drawings?file=${encodeURIComponent(initialSession.selectedLocalFile)}`
-            );
-            if (res.ok) {
-              const blob = await res.blob();
-              const rendered = await renderDrawingFile(blob, initialSession.selectedLocalFile);
+          const res = await fetch(
+            `/api/local-drawings?file=${encodeURIComponent(initialSession.selectedLocalFile)}`
+          );
+          if (res.ok) {
+            const blob = await res.blob();
+            const rendered = await renderDrawingFile(blob, initialSession.selectedLocalFile);
+            if (!cancelled) {
               setDrawing(rendered);
+              savePersistedDrawing('active', rendered);
+              restored = true;
             }
-          } catch {
-            // ignore restore error
           }
         }
-      })
-      .catch(() => {});
+      } catch {
+        // ignore local server errors (e.g. GitHub Pages)
+      }
+      // Fallback: restore any uploaded PDF/PNG drawing from IndexedDB
+      if (!restored && !cancelled) {
+        const savedDrawing = await loadPersistedDrawing('active');
+        if (savedDrawing && !cancelled) {
+          setDrawing((cur) => cur || savedDrawing);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function showToast(msg: string) {
@@ -429,6 +449,7 @@ export default function App() {
     try {
       const rendered = await renderDrawingFile(file, fileName);
       setDrawing(rendered);
+      savePersistedDrawing('active', rendered);
       setDemoEvents((ev) => ({ ...ev, drawingLoadCount: ev.drawingLoadCount + 1 }));
       setSavedId(null);
       setBalloons(createDefaultVisualRows());
@@ -708,6 +729,7 @@ export default function App() {
     if (!drawing) return;
     const rotated = rotateRenderedDrawing(drawing, angleDeg);
     setDrawing(rotated);
+    savePersistedDrawing('active', rotated);
 
     const rotatePoint = (x: number, y: number): [number, number] => {
       if (angleDeg === 90) return [1000 - y, x];
@@ -1047,12 +1069,16 @@ export default function App() {
       savedId,
     };
     setWorkHistory((prev) => [entry, ...prev].slice(0, 40));
+    if (drawing) {
+      savePersistedDrawing(entry.historyId, drawing);
+    }
     return true;
   }
 
   function handleStartNewWork() {
     const archived = archiveCurrentWorkToHistory();
     setDrawing(null);
+    deletePersistedDrawing('active');
     setSelectedLocalFile('');
     setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
     setBalloons(createDefaultVisualRows());
@@ -1095,15 +1121,15 @@ export default function App() {
     setApplyGeneralTol(item.applyGeneralTol !== undefined ? item.applyGeneralTol : true);
     setSavedId(item.savedId || null);
 
-    // 3. Re-render local PDF drawing if it came from DesignDrawing/
-    if (item.selectedLocalFile) {
+    // 3. Restore drawing image from IndexedDB first, or re-render from local DesignDrawing/
+    let restoredDrawing = await loadPersistedDrawing(item.historyId);
+    if (!restoredDrawing && item.selectedLocalFile) {
       setBusyMsg(`Restoring drawing ${item.selectedLocalFile}…`);
       try {
         const res = await fetch(`/api/local-drawings?file=${encodeURIComponent(item.selectedLocalFile)}`);
         if (res.ok) {
           const blob = await res.blob();
-          const rendered = await renderDrawingFile(blob, item.selectedLocalFile);
-          setDrawing(rendered);
+          restoredDrawing = await renderDrawingFile(blob, item.selectedLocalFile);
         }
       } catch {
         // non-fatal
@@ -1111,11 +1137,18 @@ export default function App() {
         setBusyMsg(null);
       }
     }
+    if (restoredDrawing) {
+      setDrawing(restoredDrawing);
+      savePersistedDrawing('active', restoredDrawing);
+    } else {
+      deletePersistedDrawing('active');
+    }
     showToast(`Loaded "${item.label}" from History (previous work saved to History)`);
   }
 
   function handleDeleteHistoryItem(historyId: string) {
     setWorkHistory((prev) => prev.filter((h) => h.historyId !== historyId));
+    deletePersistedDrawing(historyId);
   }
 
   async function handleSaveToSupabase() {
