@@ -260,13 +260,7 @@ export function addControlPlanSheet(
       ws.mergeCells(r1, 1, r2, 1);
       ws.mergeCells(r1, 2, r2, 2);
       ws.mergeCells(r1, 3, r2, 3);
-      // Merge Reaction Plan (Col 15) if all rows in this operation share the same reaction plan
-      const sameReaction = rows
-        .slice(grpStart, grpEnd + 1)
-        .every((x) => x.reactionPlan === rows[grpStart].reactionPlan);
-      if (sameReaction) {
-        ws.mergeCells(r1, 15, r2, 15);
-      }
+      // Keep each row's Reaction Plan explicitly visible on its own row (matching manual WM Industries Control Plans)
     }
     grpStart = grpEnd + 1;
   }
@@ -401,9 +395,10 @@ export function addSpcSheet(
   wb: ExcelJS.Workbook,
   header: DrawingHeader,
   spc: SpcConfig,
-  settings?: PlantSettings | null
+  settings?: PlantSettings | null,
+  sheetName = 'SPC'
 ) {
-  const ws = wb.addWorksheet('SPC', {
+  const ws = wb.addWorksheet(sheetName, {
     pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
   });
   [12, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 16, 14].forEach((w, i) => (ws.getColumn(i + 1).width = w));
@@ -509,6 +504,95 @@ export function addSpcSheet(
     style(ws.getCell(r, 7), { bold: true, size: 9 });
     ws.getRow(r).height = 20;
   }
+}
+
+export function addAttributeSpcSheet(
+  wb: ExcelJS.Workbook,
+  sheetName: string,
+  header: DrawingHeader,
+  characteristicSpec: string,
+  instrumentName: string,
+  settings?: PlantSettings | null
+) {
+  const ws = wb.addWorksheet(sheetName, {
+    pageSetup: { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 1 },
+  });
+  [14, 8, 9, 9, 9, 9, 9, 9, 9, 9, 9, 9, 16].forEach((w, i) => (ws.getColumn(i + 1).width = w));
+
+  ws.mergeCells('A1:M1');
+  ws.getCell('A1').value = 'ATTRIBUTE SPC REPORT (100-PIECE GO / NO-GO CAPABILITY)';
+  style(ws.getCell('A1'), { bold: true, size: 14, fill: 'FFE2E8F0' });
+  ws.getRow(1).height = 24;
+
+  ws.mergeCells('A2:D2');
+  ws.getCell('A2').value = `Part No: ${header.partNo || ''}`;
+  ws.mergeCells('E2:H2');
+  ws.getCell('E2').value = 'Qty: 100 Nos';
+  ws.mergeCells('I2:M2');
+  ws.getCell('I2').value = `Instrument: ${instrumentName}`;
+
+  ws.mergeCells('A3:H3');
+  ws.getCell('A3').value = `Part Name: ${header.partName || ''}`;
+  ws.mergeCells('I3:M3');
+  ws.getCell('I3').value = `Dimension & Tol: ${characteristicSpec}`;
+
+  ws.mergeCells('A4:F4');
+  ws.getCell('A4').value = `Customer: ${sanitizeCustomerName(header.customerName)}`;
+  ws.mergeCells('G4:I4');
+  ws.getCell('G4').value = `Supplier: ${settings?.supplier_name || 'WM Industries'}`;
+  ws.mergeCells('J4:M4');
+  ws.getCell('J4').value = `Date: ${header.inspectionDate || ''}`;
+
+  for (const r of [2, 3, 4]) {
+    for (let c = 1; c <= 13; c++) {
+      style(ws.getCell(r, c), { bold: true, size: 9, align: 'left' });
+    }
+    ws.getRow(r).height = 20;
+  }
+
+  ws.getCell('B6').value = 'SR NO';
+  style(ws.getCell('B6'), { bold: true, fill: 'FFE2E8F0', size: 9 });
+  for (let col = 1; col <= 10; col++) {
+    const c = ws.getCell(6, col + 2);
+    c.value = col;
+    style(c, { bold: true, fill: 'FFE2E8F0', size: 9 });
+  }
+  ws.getRow(6).height = 20;
+
+  // 10 rows x 10 columns = 100 sample cells (left blank until QA enters "OK" / "NG")
+  for (let rIdx = 0; rIdx < 10; rIdx++) {
+    const r = 7 + rIdx;
+    ws.getCell(r, 2).value = rIdx + 1;
+    style(ws.getCell(r, 2), { bold: true, fill: 'FFF8FAFC', size: 9 });
+    for (let cIdx = 0; cIdx < 10; cIdx++) {
+      const cell = ws.getCell(r, cIdx + 3);
+      cell.value = '';
+      style(cell, { size: 9 });
+    }
+    ws.getRow(r).height = 19;
+  }
+
+  const summaryRows: Array<[string, string, string, string]> = [
+    ['Total Qty Checked', 'COUNTA(C7:L16)', 'Process Stability', 'IF(B18=0,"Pending Inspection",IF(B19=0,"Process is Stable (OK)","Action Required"))'],
+    ['Defective Qty', 'COUNTIF(C7:L16,"NG")+COUNTIF(C7:L16,"NOT OK")', 'Process Improvement', 'IF(B18=0,"-",IF(B19=0,"No Need","Required"))'],
+    ['Defective Rate (p)', 'IF(B18>0,B19/B18,"")', 'Acceptance Criterion', '"Zero Defects (0 NG out of 100 pcs)"'],
+  ];
+
+  summaryRows.forEach(([l1, f1, l2, f2], idx) => {
+    const r = 18 + idx;
+    ws.getCell(r, 1).value = l1;
+    ws.getCell(r, 2).value = { formula: f1 };
+    style(ws.getCell(r, 1), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 2), { bold: true, size: 9 });
+
+    ws.mergeCells(r, 5, r, 7);
+    ws.getCell(r, 5).value = l2;
+    ws.mergeCells(r, 8, r, 12);
+    ws.getCell(r, 8).value = { formula: f2 };
+    style(ws.getCell(r, 5), { bold: true, align: 'left', fill: 'FFF8FAFC', size: 9 });
+    style(ws.getCell(r, 8), { bold: true, size: 9 });
+    ws.getRow(r).height = 20;
+  });
 }
 
 export function addMsaSheet(

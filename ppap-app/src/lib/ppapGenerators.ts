@@ -74,7 +74,8 @@ function normalizeMachineForStep(step: ProcessFlowStep): string {
 function matchToolingLibrary(
   step: ProcessFlowStep,
   balloon: BalloonItem | null,
-  library: ToolingLibraryItem[]
+  library: ToolingLibraryItem[],
+  usedToolsInOp?: Set<string>
 ): {
   toolingInsert: string;
   cuttingSpeedRpm: string;
@@ -87,6 +88,7 @@ function matchToolingLibrary(
   const machineLow = normalizeMachineForStep(step).toLowerCase();
   const paramLow = (balloon?.parameter || '').toLowerCase();
   const specLow = (balloon?.specification || '').toLowerCase();
+  const rawLow = `${paramLow} ${specLow} ${(balloon?.rawText || '').toLowerCase()}`;
   const methodLow = (balloon?.measuringMethod || '').toLowerCase();
   const fType = balloon?.featureType || 'other';
   const nomVal = parseFloat((balloon?.nominal || balloon?.specification || '').replace(/[^\d.]/g, ''));
@@ -115,77 +117,161 @@ function matchToolingLibrary(
         }
       : null;
 
-  // 1. External thread (OD Threading)
-  if (fType === 'thread' && methodLow.includes('ring')) {
-    return (
-      fromLib(library.find((t) => t.operation_name.toLowerCase().includes('od thread'))) || {
-        toolingInsert: 'Threading Insert (16ER)',
-        cuttingSpeedRpm: '350',
-        feedMmRev: '2.0',
-        insertChangeFreq: '50',
-        controlMethod: 'First-Piece & Hourly Thread Ring Gauge',
-        reactionPlan: 'Replace threading insert, verify pitch, quarantine last 5 parts',
-      }
-    );
-  }
-
-  // 2. Internal thread / small drilled holes (<= Ø16mm) — exclude depth/length/CD features like "Drill Depth 13"!
-  const isSmallDrillHole =
-    (fType === 'inner_diameter' || fType === 'bore') &&
-    Number.isFinite(nomVal) &&
-    nomVal <= 16;
-  const isSmallDrillDepth = fType === 'depth' && Number.isFinite(nomVal) && nomVal <= 30;
-
-  if (isSmallDrillDepth) {
+  // 0. Centre Drilling / DIN 332 / A4 Size
+  if (
+    /\b(a4\s*size|din\s*332|cent(?:re|er)\s*(?:drill|hole))\b/i.test(rawLow) ||
+    (opLow.includes('centre drill') && !balloon)
+  ) {
     return {
-      toolingInsert: 'Standard Tooling',
-      cuttingSpeedRpm: 'N/A',
-      feedMmRev: 'N/A',
-      insertChangeFreq: 'N/A',
+      toolingInsert: 'B4 HSS Center Drill',
+      cuttingSpeedRpm: '900',
+      feedMmRev: '80',
+      insertChangeFreq: '60',
       controlMethod: 'First-Piece Setup Inspection Report',
-      reactionPlan: 'Adjust Z-axis depth offset and verify first piece',
+      reactionPlan: 'Halt setup, replace worn centering bit, and re-verify',
     };
   }
 
-  if (fType === 'thread' || isSmallDrillHole || (opLow.includes('drill') && !opLow.includes('cross bore') && fType !== 'center_distance' && fType !== 'length')) {
-    const hit = fromLib(library.find((t) => t.operation_name.toLowerCase().includes('drill')));
-    if (fType === 'thread') {
-      // Never copy 900 RPM / 80 feed center-drill speeds onto a rigid tap!
+  // 1. External thread (OD Threading — e.g. M106 x 2, M88 x 2)
+  if (
+    fType === 'thread' &&
+    (methodLow.includes('ring') || (opLow.includes('od thread') && !paramLow.includes('port')))
+  ) {
+    return {
+      toolingInsert: '3ER 2UI',
+      cuttingSpeedRpm: '450',
+      feedMmRev: '0.2',
+      insertChangeFreq: '40',
+      controlMethod: 'In-Process Inspection Report (Y)',
+      reactionPlan: 'Segregate current batch to Red Bin, change threading insert, and reset offsets',
+    };
+  }
+
+  // 2. Internal Thread / Tapping (e.g. M22 x 1.5 -> 2IR thread mill/insert, M8 x 1 / M10 x 1.5 -> HSS Tap)
+  if (fType === 'thread') {
+    const mSizeMatch = `${balloon?.specification || ''} ${balloon?.rawText || ''}`.match(/\bM\s*(\d+)/i);
+    const mSize = mSizeMatch ? Number(mSizeMatch[1]) : 10;
+    if (mSize >= 18) {
       return {
-        toolingInsert: 'Standard Tooling',
-        cuttingSpeedRpm: 'N/A',
-        feedMmRev: 'N/A',
-        insertChangeFreq: 'N/A',
-        controlMethod: 'First-Piece Setup Inspection Report',
-        reactionPlan: 'Replace worn tap and re-check previous 5 parts with Thread Plug Gauge',
+        toolingInsert: '2IR',
+        cuttingSpeedRpm: '1900',
+        feedMmRev: '100',
+        insertChangeFreq: '10',
+        controlMethod: 'In-Process Inspection Report (Y)',
+        reactionPlan: 'Segregate current batch to Red Bin, replace threading insert, and re-verify with TPG',
       };
     }
     return {
-      toolingInsert: isSmallDrillHole ? 'B4 CENTER DRILL / HSS Drill' : hit?.toolingInsert || 'Standard Tooling',
-      cuttingSpeedRpm: hit?.cuttingSpeedRpm || '900',
-      feedMmRev: hit?.feedMmRev || '80',
-      insertChangeFreq: hit?.insertChangeFreq || '60',
-      controlMethod: 'First-Piece Setup Inspection Report',
-      reactionPlan: 'Replace worn drill/tap and check previous 5 parts',
+      toolingInsert: `Tap M${mSize}`,
+      cuttingSpeedRpm: '200',
+      feedMmRev: '200',
+      insertChangeFreq: '80',
+      controlMethod: 'In-Process Inspection Report (Y)',
+      reactionPlan: 'Segregate current batch to Red Bin, replace worn tap, and re-verify with TPG',
     };
   }
 
-  // 3. Surface finish / Radius / Chamfer / GD&T — controlled by machine tooling, no separate insert change
+  // 3. Surface finish / Radius / Chamfer / GD&T — NEVER assign drills or taps!
   if (fType === 'surface_finish' || fType === 'radius' || fType === 'chamfer' || fType === 'gdt') {
+    const isPinRadius = fType === 'radius' && (opLow.includes('pin') || opLow.includes('turning'));
+    const isFinishSurf = fType === 'surface_finish';
     return {
-      toolingInsert: fType === 'radius' && opLow.includes('pin') ? 'Forming Tool' : 'Standard Tooling',
+      toolingInsert: isPinRadius
+        ? 'Forming Tool'
+        : isFinishSurf
+          ? 'Standard Finish Tool'
+          : 'Standard Tooling',
       cuttingSpeedRpm: 'N/A',
       feedMmRev: 'N/A',
       insertChangeFreq: 'N/A',
       controlMethod: 'First-Piece Setup Inspection Report',
       reactionPlan:
         fType === 'gdt'
-          ? 'Check fixture locator / clamping alignment and re-verify first piece'
-          : 'Check insert wear, replace insert, and re-verify surface/profile',
+          ? 'Clean fixture locator nests, inspect alignment, and re-verify first piece'
+          : isPinRadius
+            ? 'Halt setup, dress or replace worn forming tool insert, and re-verify'
+            : isFinishSurf
+              ? 'Optimize cutting speed/feed ratios, inspect finish insert condition, and re-verify'
+              : 'Halt setup, adjust chamfer tool edge path profile, and re-verify',
     };
   }
 
-  // 4. HMC / Cross Bore / Total Length Milling
+  // 4. Standalone Drilling & Tapping / VMC Op (Op 50 on Rod Eye, Op 80 on Trunnion)
+  if ((opLow.includes('drill') || opLow.includes('tap')) && !opLow.includes('centre drill') && !opLow.includes('cross bore')) {
+    if (fType === 'center_distance') {
+      return {
+        toolingInsert: 'B4 HSS Center Drill',
+        cuttingSpeedRpm: '900',
+        feedMmRev: '80',
+        insertChangeFreq: '100',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt setup, verify component clamping back-face, and re-verify',
+      };
+    }
+    if ((fType === 'inner_diameter' || fType === 'bore' || fType === 'outer_diameter') && /c-?bore|counter/i.test(paramLow)) {
+      return {
+        toolingInsert: 'TCMT 16',
+        cuttingSpeedRpm: '600',
+        feedMmRev: '30',
+        insertChangeFreq: '60',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Adjust machine reference zero, check counterbore tool offset, and re-verify',
+      };
+    }
+    if (fType === 'inner_diameter' || fType === 'bore') {
+      const drillLabel = Number.isFinite(nomVal) && nomVal <= 12 ? `${nomVal} HSS Drill` : 'HSS DRILL';
+      return {
+        toolingInsert: drillLabel,
+        cuttingSpeedRpm: Number.isFinite(nomVal) && nomVal <= 12 ? '800' : '450',
+        feedMmRev: Number.isFinite(nomVal) && nomVal <= 12 ? '45' : '30',
+        insertChangeFreq: Number.isFinite(nomVal) && nomVal <= 12 ? '80' : '40',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt setup, inspect drill wear & clamping back-face, and re-verify',
+      };
+    }
+    if (fType === 'depth') {
+      return {
+        toolingInsert: 'Standard Tooling',
+        cuttingSpeedRpm: 'N/A',
+        feedMmRev: 'N/A',
+        insertChangeFreq: 'N/A',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Adjust Z-axis depth offset, verify fixture seating, and re-verify',
+      };
+    }
+    return {
+      toolingInsert: 'Standard Tooling',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Halt setup, adjust machine linear program, and re-verify',
+    };
+  }
+
+  // 5. Facing & Centering (VMC 4th Axis / CNC)
+  if (opLow.includes('facing') && opLow.includes('cent')) {
+    if (fType === 'center_distance') {
+      return {
+        toolingInsert: 'NNMU 0.8',
+        cuttingSpeedRpm: '600',
+        feedMmRev: '150',
+        insertChangeFreq: '10',
+        controlMethod: 'In-Process Inspection Report (Y)',
+        reactionPlan: 'Isolate last produced batch, adjust offsets, and inform Supervisor',
+      };
+    }
+    return {
+      toolingInsert: 'Standard Endmill',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Adjust machine setup, modify tool offsets, and re-verify',
+    };
+  }
+
+  // 6. HMC / Cross Bore / Total Length Milling
   if (
     machineLow.includes('hmc') ||
     opLow.includes('hmc') ||
@@ -204,7 +290,7 @@ function matchToolingLibrary(
         reactionPlan: 'Check fixture locator, adjust boring bar offset, and re-verify 100% since last good check',
       };
     }
-    if (isSmallDrillDepth) {
+    if (fType === 'depth') {
       return {
         toolingInsert: 'Standard Tooling',
         cuttingSpeedRpm: 'N/A',
@@ -226,19 +312,38 @@ function matchToolingLibrary(
     );
   }
 
-  // 5. Pin Dia Finish / Grinding
+  // 7. Rough OD Pin Turning & Pin Dia Finish Turning (Op 40 & Op 50 on Trunnions)
   if (opLow.includes('pin') || opLow.includes('grind')) {
-    if (fType === 'outer_diameter') {
-      return (
-        fromLib(library.find((t) => t.operation_name.toLowerCase().includes('pin'))) || {
-          toolingInsert: 'VNMG 0.4',
-          cuttingSpeedRpm: '550',
-          feedMmRev: '0.15',
-          insertChangeFreq: '60',
-          controlMethod: 'First-Piece Setup Inspection Report / In-Process Inspection Report (Y)',
-          reactionPlan: 'Adjust CNC wear offset and verify cylindricity/runout',
-        }
-      );
+    if (fType === 'outer_diameter' || !balloon) {
+      if (opLow.includes('rough')) {
+        return {
+          toolingInsert: 'CNMG 1.2',
+          cuttingSpeedRpm: '400',
+          feedMmRev: '0.3',
+          insertChangeFreq: '25',
+          controlMethod: 'First-Piece Setup Inspection Report',
+          reactionPlan: 'Adjust tooling parameters, reset tool offset, and re-verify',
+        };
+      }
+      // First Pin OD uses CNMG 1.2, second Pin OD (e.g. Before Induction 49.9) uses TNMG 0.4
+      if (usedToolsInOp && usedToolsInOp.has('CNMG 1.2')) {
+        return {
+          toolingInsert: 'TNMG 0.4',
+          cuttingSpeedRpm: '450',
+          feedMmRev: '0.2',
+          insertChangeFreq: '80',
+          controlMethod: 'In-Process Inspection Report (Y)',
+          reactionPlan: 'Segregate current batch to Red Bin, change insert, and reset offsets',
+        };
+      }
+      return {
+        toolingInsert: 'CNMG 1.2',
+        cuttingSpeedRpm: '400',
+        feedMmRev: '0.3',
+        insertChangeFreq: '25',
+        controlMethod: 'In-Process Inspection Report (Y)',
+        reactionPlan: 'Segregate current batch to Red Bin, change insert, and reset offsets',
+      };
     }
     return {
       toolingInsert: 'Standard Tooling',
@@ -246,12 +351,76 @@ function matchToolingLibrary(
       feedMmRev: 'N/A',
       insertChangeFreq: 'N/A',
       controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Halt setup, verify machine linear staging stops, and re-verify',
+    };
+  }
+
+  // 8. OD Threading / Stem Turning & Grooving (Op 30 on Rod Eyes)
+  if (opLow.includes('od thread') || opLow.includes('stem')) {
+    if (fType === 'outer_diameter') {
+      if (paramLow.includes('groove') || (usedToolsInOp && !usedToolsInOp.has('CNMG 1.2'))) {
+        return {
+          toolingInsert: 'CNMG 1.2',
+          cuttingSpeedRpm: '400',
+          feedMmRev: '0.3',
+          insertChangeFreq: '25',
+          controlMethod: 'In-Process Inspection Report (Y)',
+          reactionPlan: 'Segregate current batch to Red Bin, change insert, and reset offsets',
+        };
+      }
+      return {
+        toolingInsert: 'TNMG 0.4',
+        cuttingSpeedRpm: '450',
+        feedMmRev: '0.2',
+        insertChangeFreq: '80',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt setup, verify machine linear staging stops, and re-verify',
+      };
+    }
+    if ((fType === 'length' || paramLow.includes('groove')) && (!usedToolsInOp || !usedToolsInOp.has('GR4'))) {
+      return {
+        toolingInsert: 'GR4',
+        cuttingSpeedRpm: '450',
+        feedMmRev: '0.2',
+        insertChangeFreq: '50',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Halt setup, inspect grooving insert wear, and re-verify',
+      };
+    }
+    return {
+      toolingInsert: 'Standard Tooling',
+      cuttingSpeedRpm: 'N/A',
+      feedMmRev: 'N/A',
+      insertChangeFreq: 'N/A',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Halt setup, verify machine linear staging stops, and re-verify',
+    };
+  }
+
+  // 9. ID Rough Turning (Op 20)
+  if (opLow.includes('id rough')) {
+    return {
+      toolingInsert: 'TNMG 0.4 / CNMG 1.2',
+      cuttingSpeedRpm: '450 / 400',
+      feedMmRev: '0.2 / 0.3',
+      insertChangeFreq: '80 / 80',
+      controlMethod: 'First-Piece Setup Inspection Report',
       reactionPlan: 'Halt machine setup, adjust parameters, and re-approve setup',
     };
   }
 
-  // 6. CNC Turning / ID Rough Turning
-  if (opLow.includes('turning') || machineLow.includes('turning')) {
+  // 10. CNC Turning / ID Finish Boring & Grooving / Main Bore ID Finish
+  if (opLow.includes('turning') || opLow.includes('boring') || opLow.includes('main bore') || machineLow.includes('turning')) {
+    if (fType === 'depth' && opLow.includes('groov')) {
+      return {
+        toolingInsert: 'GR3',
+        cuttingSpeedRpm: '450',
+        feedMmRev: '0.2',
+        insertChangeFreq: '50',
+        controlMethod: 'First-Piece Setup Inspection Report',
+        reactionPlan: 'Adjust machine Z-reference zero, inspect grooving insert, and re-verify',
+      };
+    }
     if (fType === 'depth') {
       return {
         toolingInsert: 'Standard Tooling',
@@ -262,29 +431,34 @@ function matchToolingLibrary(
         reactionPlan: 'Halt machine setup, adjust Z-offset, and re-approve setup',
       };
     }
-    // Use word-boundary /\b(id|bore)\b/ so words like "One Side Face" or "Groove Width" don't false-match "id"!
-    if (fType === 'inner_diameter' || fType === 'bore' || /\b(id|bore|c-bore|counterbore)\b/i.test(paramLow)) {
-      return (
-        fromLib(library.find((t) => t.tooling_insert.includes('TNMG'))) || {
-          toolingInsert: 'TNMG 0.4',
-          cuttingSpeedRpm: '400',
-          feedMmRev: '0.3',
-          insertChangeFreq: '60',
-          controlMethod: 'First-Piece Setup Inspection Report / Stagewise Inspection Report',
-          reactionPlan: 'Adjust tool wear offset and re-verify 100% since last good check',
-        }
-      );
-    }
-    return (
-      fromLib(library.find((t) => t.tooling_insert.includes('CNMG'))) || {
+    if (paramLow.includes('groove') && (fType === 'inner_diameter' || fType === 'bore')) {
+      return {
         toolingInsert: 'CNMG 1.2',
+        cuttingSpeedRpm: '400',
+        feedMmRev: '0.3',
+        insertChangeFreq: '25',
+        controlMethod: 'In-Process Inspection Report (Y)',
+        reactionPlan: 'Segregate current batch to Red Bin, change grooving insert, and reset offsets',
+      };
+    }
+    if (fType === 'inner_diameter' || fType === 'bore' || /\b(id|bore|c-bore|counterbore)\b/i.test(paramLow)) {
+      return {
+        toolingInsert: 'TNMG 0.4',
         cuttingSpeedRpm: '450',
-        feedMmRev: '0.2',
+        feedMmRev: '0.3',
         insertChangeFreq: '80',
-        controlMethod: 'First-Piece Setup Inspection Report',
-        reactionPlan: 'Halt machine setup, adjust parameters, and re-approve setup',
-      }
-    );
+        controlMethod: 'In-Process Inspection Report (Y)',
+        reactionPlan: 'Stop process immediately, place batch in Red Quarantine Bin, reset boring offset',
+      };
+    }
+    return {
+      toolingInsert: 'CNMG 1.2',
+      cuttingSpeedRpm: '400',
+      feedMmRev: '0.3',
+      insertChangeFreq: '30',
+      controlMethod: 'First-Piece Setup Inspection Report',
+      reactionPlan: 'Halt setup, verify component clamping back-face, and re-verify',
+    };
   }
 
   return null;
@@ -302,8 +476,68 @@ export function generatePfmeaFromKnowledgeBase(
 
   return steps.map((step) => {
     const matched = matchFmeaLibrary(step, fmeaLibrary);
+    const opLow = `${step.operation || ''} ${step.machine || ''}`.toLowerCase();
     const stepBalloons = numbered.filter((b) => String(b.operationNo) === String(step.step));
-    const ctqBadge = stepBalloons.find((b) => b.ctq)?.ctq || '';
+    const isAdminOrFinalOp =
+      opLow.includes('incoming') ||
+      opLow.includes('inward') ||
+      opLow.includes('marking') ||
+      opLow.includes('etch') ||
+      opLow.includes('final') ||
+      opLow.includes('pdi') ||
+      opLow.includes('audit') ||
+      opLow.includes('storage') ||
+      opLow.includes('store');
+
+    const hasCtqBalloon = stepBalloons.some((b) => Boolean(b.ctq));
+    const isCriticalMachiningOp =
+      !isAdminOrFinalOp &&
+      (hasCtqBalloon ||
+        opLow.includes('pin dia finish') ||
+        opLow.includes('od thread') ||
+        opLow.includes('finish boring') ||
+        opLow.includes('main bore') ||
+        (opLow.includes('facing') && opLow.includes('cent') && /40\.3|symmetry|\(y\)/i.test(step.productChars || '')));
+
+    const cc = isCriticalMachiningOp ? 'C' : '';
+
+    // WM Industries shop-floor SEV / OCC / DET baselines matching manual PFMEAs (RPN 48..72 on critical ops, 60 on storage)
+    let sev = matched?.sev || 7;
+    let occ = matched?.occ || 2;
+    let det = matched?.det || 3;
+
+    if (opLow.includes('storage') || opLow.includes('store')) {
+      sev = 5;
+      occ = 4;
+      det = 3; // RPN 60
+    } else if (opLow.includes('marking') || opLow.includes('etch')) {
+      sev = 5;
+      occ = 2;
+      det = 2; // RPN 20
+    } else if (opLow.includes('final') || opLow.includes('pdi') || opLow.includes('audit')) {
+      sev = 8;
+      occ = 2;
+      det = 2; // RPN 32
+    } else if (opLow.includes('facing') && opLow.includes('cent')) {
+      sev = 8;
+      occ = 3;
+      det = 3; // RPN 72
+    } else if (opLow.includes('rough od') || opLow.includes('pin rough')) {
+      sev = 7;
+      occ = 3;
+      det = 3; // RPN 63
+    } else if (
+      isCriticalMachiningOp ||
+      opLow.includes('drill') ||
+      opLow.includes('tap') ||
+      opLow.includes('hardening') ||
+      opLow.includes('hardning')
+    ) {
+      sev = 8;
+      occ = opLow.includes('hard') ? 2 : 3;
+      det = opLow.includes('hard') ? 3 : 2; // RPN 48
+    }
+
     const charSummary =
       stepBalloons.length > 0
         ? ` (${stepBalloons
@@ -311,6 +545,14 @@ export function generatePfmeaFromKnowledgeBase(
             .map((b) => `${b.parameter} ${b.specification}`)
             .join(', ')})`
         : '';
+
+    const usedGauges = Array.from(
+      new Set(stepBalloons.map((b) => b.measuringMethod).filter(Boolean))
+    );
+    const detectionText =
+      usedGauges.length > 0
+        ? `${step.controlMethod || 'First-Piece & In-Process Inspection'} using ${usedGauges.slice(0, 4).join(', ')}.`
+        : matched?.detection_control || step.controlMethod || 'First-piece setup and in-process inspection.';
 
     return {
       id: crypto.randomUUID(),
@@ -322,17 +564,19 @@ export function generatePfmeaFromKnowledgeBase(
       effectNext: matched?.effect_next || 'Improper fitment or rework at subsequent operation.',
       effectCustomer: matched?.effect_customer || 'Assembly rejection or line stoppage at customer plant.',
       effectEndUser: matched?.effect_end_user || 'Reduced service life or premature wear.',
-      cc: ctqBadge,
-      sev: ctqBadge ? Math.max(matched?.sev || 7, 8) : matched?.sev || 7,
+      cc,
+      sev,
       causeMan: matched?.cause_man || 'Operator setup or offset entry error.',
       causeMachine: matched?.cause_machine || 'Tool wear, chuck play, or spindle drift.',
       causeMethod: matched?.cause_method || 'Non-standard first-piece or in-process verification.',
-      occ: matched?.occ || 2,
+      occ,
       preventionControl: matched?.prevention_control || 'Approved CNC program, fixture check, and tool change schedule.',
-      detectionControl: matched?.detection_control || step.controlMethod || 'First-piece setup and in-process inspection.',
-      det: matched?.det || 3,
-      recommendedAction: matched?.recommended_action || 'Rework If Possible',
-      responsibility: matched?.responsibility || 'PRD/QA',
+      detectionControl: detectionText,
+      det,
+      recommendedAction:
+        opLow.includes('incoming') || opLow.includes('inward') ? '---' : matched?.recommended_action || 'Rework If Possible',
+      responsibility:
+        opLow.includes('incoming') || opLow.includes('final') ? 'QA' : matched?.responsibility || 'PRD/QA',
     };
   });
 }
@@ -392,10 +636,20 @@ export function deterministicPfdAnchors(
     );
   });
 
+  const pinFinishStep = mfgSteps.find((s) => /pin\s*dia\s*finish/i.test(s.operation));
+  const hardeningStep = mfgSteps.find((s) => /hard(?:en|n)ing|heat\s*treat/i.test(s.operation));
+  const odThreadStep = mfgSteps.find((s) => /od\s*thread/i.test(s.operation));
+  const drillTapStep = mfgSteps.find(
+    (s) => /(drill|tap)/i.test(s.operation) && !/centre\s*drill/i.test(s.operation)
+  );
+
   for (const b of balloons) {
     if (b.isVisual) continue;
     const rawNom = (b.nominal || b.specification || '').trim();
-    if (/din\s*332|centre\s*a4|center\s*a4/i.test(`${b.specification} ${b.rawText || ''}`)) {
+    const fullText = `${b.parameter} ${b.specification} ${b.rawText || ''}`;
+
+    // 1. Center Drill / DIN 332 / A4 Size -> Centre Drilling or Facing & Centering
+    if (/din\s*332|centre\s*a4|center\s*a4|a4\s*size|cent(?:re|er)\s*(?:drill|hole)/i.test(fullText)) {
       const centerStep = mfgSteps.find((s) =>
         /cent(re|er)/i.test(`${s.operation} ${s.productChars}`)
       );
@@ -403,6 +657,56 @@ export function deterministicPfdAnchors(
         anchors.set(String(b.balloonNo), {
           operationNo: String(centerStep.step),
           operationName: centerStep.operation,
+        });
+        continue;
+      }
+    }
+
+    // 2. Induction Hardening / HRC / Case Depth -> Hardening step
+    if (hardeningStep && (b.featureType === 'process' || /induction|hrc|case\s*depth|hardening/i.test(fullText))) {
+      anchors.set(String(b.balloonNo), {
+        operationNo: String(hardeningStep.step),
+        operationName: hardeningStep.operation,
+      });
+      continue;
+    }
+
+    // 3. Pin Length (e.g. 45 ±0.8) & Large Outer Pin Chamfers (>= 4 x 45°, e.g. 7 X 45°) -> Pin Dia Finish (never Drilling!)
+    if (pinFinishStep) {
+      if (/\bpin\s*(?:length|od)\b|before\s*induction/i.test(fullText)) {
+        anchors.set(String(b.balloonNo), {
+          operationNo: String(pinFinishStep.step),
+          operationName: pinFinishStep.operation,
+        });
+        continue;
+      }
+      if (b.featureType === 'chamfer') {
+        const chSize = parseFloat((b.specification || b.rawText || '').replace(/[^\d.]/g, ''));
+        if (Number.isFinite(chSize) && chSize >= 4) {
+          anchors.set(String(b.balloonNo), {
+            operationNo: String(pinFinishStep.step),
+            operationName: pinFinishStep.operation,
+          });
+          continue;
+        }
+      }
+    }
+
+    // 4. External vs Internal Threads
+    if (b.featureType === 'thread') {
+      const mSizeMatch = fullText.match(/\bM\s*(\d+)/i);
+      const mSize = mSizeMatch ? Number(mSizeMatch[1]) : 0;
+      if (odThreadStep && (mSize >= 45 || /ring/i.test(b.measuringMethod || ''))) {
+        anchors.set(String(b.balloonNo), {
+          operationNo: String(odThreadStep.step),
+          operationName: odThreadStep.operation,
+        });
+        continue;
+      }
+      if (drillTapStep && mSize > 0 && mSize < 45) {
+        anchors.set(String(b.balloonNo), {
+          operationNo: String(drillTapStep.step),
+          operationName: drillTapStep.operation,
         });
         continue;
       }
@@ -560,14 +864,36 @@ export function generateControlPlanFromKnowledgeBase(
 
     // Track primary cutting tools already emitted in this operation so secondary features use Standard Tooling (N/A)
     const usedToolsInOp = new Set<string>();
+    const coveredNominals = new Set<number>();
+    const coveredKeywords = new Set<string>();
 
     if (stepBalloons.length > 0) {
       for (const b of stepBalloons) {
-        const tool = matchToolingLibrary(step, b, toolingLibrary);
+        const bNom = parseFloat((b.nominal || b.specification || '').replace(/[^\d.]/g, ''));
+        if (Number.isFinite(bNom)) coveredNominals.add(Math.round(bNom * 100) / 100);
+        if (/a4|cent(?:re|er)\s*(?:drill|hole)/i.test(`${b.parameter} ${b.specification}`)) {
+          coveredKeywords.add('centre_drill');
+        }
+        if (/symmetry/i.test(b.parameter)) coveredKeywords.add('symmetry');
+
+        const tool = matchToolingLibrary(step, b, toolingLibrary, usedToolsInOp);
+        const tolSpan =
+          b.minVal !== '-' && b.maxVal !== '-'
+            ? Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal))
+            : null;
+        const hasIsoGrooveOrTightFit = /\b(H12|H13|K7|D10|h9|h11)\b/.test(
+          `${b.specification} ${b.tolerance} ${b.rawText || ''}`
+        );
+        const isPinFinishOd = opLow.includes('pin dia finish') && b.featureType === 'outer_diameter';
+        const isDrilledHole =
+          (opLow.includes('drill') || opLow.includes('tap')) &&
+          (b.featureType === 'inner_diameter' || b.featureType === 'bore');
         const isTightOrCtq =
           Boolean(b.ctq) ||
-          (b.minVal !== '-' && b.maxVal !== '-' && Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal)) <= 0.15) ||
-          (b.featureType === 'thread' && Boolean(b.ctq));
+          isPinFinishOd ||
+          hasIsoGrooveOrTightFit ||
+          b.featureType === 'thread' ||
+          (tolSpan !== null && Number.isFinite(tolSpan) && tolSpan <= 0.22);
 
         let toolName = 'Standard Tooling';
         let rpm = 'N/A';
@@ -578,7 +904,16 @@ export function generateControlPlanFromKnowledgeBase(
           toolName = 'NA';
         } else if (tool) {
           const toolKey = tool.toolingInsert;
-          if (toolKey === 'Standard Tooling' || usedToolsInOp.has(toolKey)) {
+          if (
+            toolKey === 'Standard Tooling' ||
+            toolKey === 'Forming Tool' ||
+            toolKey === 'Standard Finish Tool'
+          ) {
+            toolName = toolKey;
+            rpm = 'N/A';
+            feed = 'N/A';
+            freq = 'N/A';
+          } else if (usedToolsInOp.has(toolKey)) {
             toolName = 'Standard Tooling';
             rpm = 'N/A';
             feed = 'N/A';
@@ -592,10 +927,12 @@ export function generateControlPlanFromKnowledgeBase(
           }
         }
 
-        // Hourly In-Process (Y) applies to CTQ/tight dimensional features (bores, ODs, threads, grooves) — NOT GD&T or reference dims
+        // Hourly In-Process (Y) applies to CTQ/tight bores, Pin Finish ODs, Stem Finish/Groove ODs, ISO H12/H13 grooves, and Threads — NOT plain drilled holes (Ø17±0.5)
         const isDimensionalForHourly =
           !b.isReference &&
-          ['inner_diameter', 'bore', 'outer_diameter', 'thread'].includes(b.featureType);
+          !isDrilledHole &&
+          (['inner_diameter', 'bore', 'outer_diameter', 'thread'].includes(b.featureType) ||
+            (hasIsoGrooveOrTightFit && ['length', 'depth'].includes(b.featureType)));
         const useHourlyY =
           !isInitialIncoming &&
           !isMidRouteOutsourced &&
@@ -614,23 +951,32 @@ export function generateControlPlanFromKnowledgeBase(
           return `${base} (Ref — ${castRef})`;
         })();
 
+        // Operation-aware gauge refinement matching WM Industries manual Control Plans
+        let evalTech = isInitialIncoming
+          ? 'Vernier Caliper'
+          : b.measuringMethod || 'Vernier Caliper';
+        if (!isInitialIncoming && opLow.includes('od thread') && b.featureType === 'length' && !hasIsoGrooveOrTightFit) {
+          evalTech = 'Height Gauge';
+        } else if (!isInitialIncoming && (opLow.includes('pin') || opLow.includes('od thread')) && b.featureType === 'outer_diameter') {
+          evalTech = 'Outside Micrometer';
+        }
+
         rows.push({
           id: crypto.randomUUID(),
           opNo: opStr,
           processDesc: opDesc,
           machineStation,
           balloonNo: b.balloonNo,
-          productChar: b.parameter,
+          productChar: useHourlyY && !/\(Y\)$/i.test(b.parameter) && !b.ctq && isPinFinishOd
+            ? `${b.parameter} (Y)`
+            : b.parameter,
           specTolerance: incomingSpec,
-          specialChar: b.ctq || '',
+          specialChar: b.ctq ? 'C' : '',
           toolingInsert: toolName,
           cuttingSpeedRpm: rpm,
           feedMmRev: feed,
           insertChangeFreq: freq,
-          // All 10 manual WM Industries Control Plans use Vernier Caliper for Op 10 Incoming dimensional checks
-          evaluationTechnique: isInitialIncoming
-            ? 'Vernier Caliper'
-            : b.measuringMethod || 'Vernier Caliper',
+          evaluationTechnique: evalTech,
           sampleSize: isInitialIncoming || isMidRouteOutsourced ? 'As per SP' : useHourlyY ? '1/Hr' : 'First piece',
           responsibility:
             isInitialIncoming || isMidRouteOutsourced
@@ -643,25 +989,144 @@ export function generateControlPlanFromKnowledgeBase(
             : isMidRouteOutsourced
               ? step.controlMethod || 'Hardness Test Report & Heat Treatment Certificate Review'
               : useHourlyY
-                ? 'First-Piece Setup Inspection Report / In-Process Inspection Report (Y)'
+                ? 'In-Process Inspection Report (Y)'
                 : tool?.controlMethod || 'First-Piece Setup Inspection Report',
-          reactionPlan: opReactionPlan,
+          reactionPlan: useHourlyY
+            ? tool?.reactionPlan || 'Segregate current batch to Red Bin, adjust tool offset / replace insert, and re-verify'
+            : tool?.reactionPlan || opReactionPlan,
         });
       }
-    } else if (!isInitialIncoming && !isMidRouteOutsourced && !isMarking && !isFinal && !isStorage) {
-      // GAP 2 FIX: Intermediate/setup PFD operation with 0 final-drawing balloons (e.g. Centre Drilling A4 Size,
-      // Rough OD Pin Turning 63±0.5, Trunnion Rough ID Turning). NEVER drop a PFD step from the Control Plan!
-      const fallbackItems = (step.productChars || opDesc)
+    }
+
+    // Supplement any unmapped in-process setup characteristics explicitly written in PFD productChars
+    // (e.g. Op 20 "197.5 +0.0/-0.10", Op 30 "Centre Distance (40.3 ± 0.25)", "Symmetry (± 0.25)", "Centre Drill (A4 Size)",
+    // Op 40 "Pin Rough OD (53 ± 0.5)", Op 50/80 "Thru Drill: 7.0 ±0.10", "C-Bore-19±0.1")
+    if (!isInitialIncoming && !isMidRouteOutsourced && !isMarking && !isFinal && !isStorage) {
+      const rawItems = (step.productChars || (stepBalloons.length === 0 ? opDesc : ''))
         .split(/[•;\n]+|,\s*(?=[A-Z•])/g)
         .map((s) => s.replace(/^[-•\s]+/, '').trim())
         .filter((s) => s && s.toLowerCase() !== 'none');
-      const itemsToEmit = fallbackItems.length > 0 ? fallbackItems : [opDesc];
 
-      itemsToEmit.forEach((itemText, idx) => {
-        const parenMatch = itemText.match(/^(.+?)\s*[:(]\s*([\dØR±+\-./\sA-Za-z]+)\)?$/);
-        const pChar = parenMatch ? parenMatch[1].trim() : itemText;
-        const pSpec = parenMatch ? parenMatch[2].trim() : 'As per In-Process Std / WI';
-        const tool = matchToolingLibrary(step, null, toolingLibrary);
+      const itemsToEmit = stepBalloons.length === 0 && rawItems.length === 0 ? [opDesc] : rawItems;
+
+      itemsToEmit.forEach((itemText) => {
+        // When balloons already exist on this op, only supplement items with explicit setup specs/keywords not yet covered
+        const itemLow = itemText.toLowerCase();
+        const isCentreA4 = /a4\s*size|centre\s*drill|center\s*drill|^centre\s*a4/i.test(itemText);
+        const isSymmetry = /\bsymmetry\b/i.test(itemText);
+        const numTokens = (
+          itemText
+            .replace(/[±]\s*\d+(?:\.\d+)?/g, ' ')
+            .replace(/\bRa\s*\d+(?:\.\d+)?/gi, ' ')
+            .replace(/\bM\d+(?:\s*x\s*\d+(?:\.\d+)?)?/gi, ' ')
+            .match(/\d+(?:\.\d+)?/g) || []
+        ).map((n) => Math.round(parseFloat(n) * 100) / 100);
+
+        if (stepBalloons.length > 0) {
+          // Skip vague summary bullets like "Lengths & Radius Layouts" or "Parallelism & Surface Finish" when balloons exist
+          if (!isCentreA4 && !isSymmetry && numTokens.length === 0) return;
+          if (isCentreA4 && coveredKeywords.has('centre_drill')) return;
+          if (isSymmetry && coveredKeywords.has('symmetry')) return;
+          if (
+            numTokens.length > 0 &&
+            numTokens.some((n) =>
+              Array.from(coveredNominals).some((cn) => Math.abs(cn - n) < 0.15)
+            )
+          ) {
+            return;
+          }
+          // Skip chamfers / threads / Ra if any chamfer / thread / Ra balloon is already on this step
+          if (/chamfer/i.test(itemLow) && stepBalloons.some((b) => b.featureType === 'chamfer')) return;
+          if (/thread|tap/i.test(itemLow) && stepBalloons.some((b) => b.featureType === 'thread')) return;
+          if (/surface\s*finish|\bra\b/i.test(itemLow) && stepBalloons.some((b) => b.featureType === 'surface_finish')) return;
+        }
+
+        const colonOrParen = itemText.match(/^(.+?)\s*(?:[:(]|-\s*(?=\d))\s*([\dØR±+\-./\sA-Za-z°]+)\)?$/);
+        let pChar = colonOrParen ? colonOrParen[1].trim() : itemText;
+        let pSpec = colonOrParen ? colonOrParen[2].trim() : 'As per In-Process Std / WI';
+        if (isCentreA4 && pSpec === 'As per In-Process Std / WI') {
+          pChar = 'Centre Drill';
+          pSpec = 'A4 Size';
+        }
+
+        // Determine accurate tooling, gauge, and sampling for this PFD setup item
+        let sTool = 'Standard Tooling';
+        let sRpm = 'N/A';
+        let sFeed = 'N/A';
+        let sFreq = 'N/A';
+        let sEval = 'Vernier Caliper';
+        let sSample = 'First piece';
+        let sResp = 'Quality Inspector';
+        let sCtrl = 'First-Piece Setup Inspection Report';
+        let sReact = opReactionPlan;
+
+        if (isCentreA4 || opLow.includes('centre drill')) {
+          sTool = 'B4 HSS Center Drill';
+          sRpm = '900';
+          sFeed = '80';
+          sFreq = '60';
+          sEval = 'Centering Plug Gauge / Visual';
+          sReact = 'Halt setup, replace worn centering bit, and re-verify';
+          coveredKeywords.add('centre_drill');
+        } else if (isSymmetry) {
+          sEval = 'Height Gauge / Fixture';
+          sReact = 'Check clamping fixture nesting pins, correct setup, and re-verify';
+          coveredKeywords.add('symmetry');
+        } else if (opLow.includes('facing') && /cent(?:re|er)\s*distance/i.test(pChar)) {
+          pChar = /\(Y\)/i.test(pChar) ? pChar : `${pChar} (Y)`;
+          sTool = 'NNMU 0.8';
+          sRpm = '600';
+          sFeed = '150';
+          sFreq = '10';
+          sEval = 'Vernier Caliper';
+          sSample = '1/Hr';
+          sResp = 'Quality Inspector / Operator';
+          sCtrl = 'In-Process Inspection Report (Y)';
+          sReact = 'Isolate last produced batch, adjust offsets, and inform Supervisor';
+        } else if (opLow.includes('rough od') || /pin\s*rough/i.test(itemLow)) {
+          sTool = 'CNMG 1.2';
+          sRpm = '400';
+          sFeed = '0.3';
+          sFreq = '25';
+          sEval = 'Outside Micrometer';
+          sReact = 'Adjust tooling parameters, reset tool offset, and re-verify';
+        } else if (opLow.includes('id rough')) {
+          if (usedToolsInOp.size === 0) {
+            sTool = 'TNMG 0.4 / CNMG 1.2';
+            sRpm = '450 / 400';
+            sFeed = '0.2 / 0.3';
+            sFreq = '80 / 80';
+            usedToolsInOp.add(sTool);
+          }
+          sEval = 'Bore Gauge';
+        } else if (/drill/i.test(pChar)) {
+          const dSize = numTokens[0];
+          sTool = dSize && dSize <= 12 ? `${dSize} HSS Drill` : 'HSS DRILL';
+          sRpm = dSize && dSize <= 12 ? '800' : '450';
+          sFeed = dSize && dSize <= 12 ? '45' : '30';
+          sFreq = dSize && dSize <= 12 ? '80' : '40';
+          sEval = 'Vernier Caliper';
+          sReact = 'Stop process immediately, inspect drill wear, and re-verify first piece';
+        } else if (/c-?bore|counter/i.test(pChar)) {
+          sTool = 'TCMT 16';
+          sRpm = '600';
+          sFeed = '30';
+          sFreq = '60';
+          sEval = 'Bore Gauge / Vernier Caliper';
+          sReact = 'Adjust counterbore tool offset and re-verify setup';
+        } else if (usedToolsInOp.size === 0) {
+          const fallbackTool = matchToolingLibrary(step, null, toolingLibrary, usedToolsInOp);
+          if (fallbackTool && fallbackTool.toolingInsert !== 'Standard Tooling') {
+            sTool = fallbackTool.toolingInsert;
+            sRpm = fallbackTool.cuttingSpeedRpm;
+            sFeed = fallbackTool.feedMmRev;
+            sFreq = fallbackTool.insertChangeFreq;
+            usedToolsInOp.add(sTool);
+          }
+        }
+
+        numTokens.forEach((n) => coveredNominals.add(n));
+
         rows.push({
           id: crypto.randomUUID(),
           opNo: opStr,
@@ -671,25 +1136,32 @@ export function generateControlPlanFromKnowledgeBase(
           productChar: pChar,
           specTolerance: pSpec,
           specialChar: '',
-          toolingInsert: idx === 0 ? tool?.toolingInsert || 'Standard Tooling' : 'Standard Tooling',
-          cuttingSpeedRpm: idx === 0 ? tool?.cuttingSpeedRpm || 'N/A' : 'N/A',
-          feedMmRev: idx === 0 ? tool?.feedMmRev || 'N/A' : 'N/A',
-          insertChangeFreq: idx === 0 ? tool?.insertChangeFreq || 'N/A' : 'N/A',
-          evaluationTechnique: opLow.includes('cent') ? 'Centering Gauge / Visual' : 'Vernier Caliper / Bore Gauge',
-          sampleSize: 'First piece',
-          responsibility: 'Quality Inspector',
-          controlMethod: step.controlMethod || 'First-Piece Setup Inspection Report',
-          reactionPlan: opReactionPlan,
+          toolingInsert: sTool,
+          cuttingSpeedRpm: sRpm,
+          feedMmRev: sFeed,
+          insertChangeFreq: sFreq,
+          evaluationTechnique: sEval,
+          sampleSize: sSample,
+          responsibility: sResp,
+          controlMethod: sCtrl,
+          reactionPlan: sReact,
         });
       });
     }
 
     // Add standard administrative/verification rows matching WM Industries' manual Control Plans
     if (isInitialIncoming) {
-      const matNote = [
-        header?.material ? `Material ${header.material}` : '',
-        ...(header?.notes || []).filter((n) => /hardness|bhn|hbw|hrc|nqt|heat/i.test(n)),
-      ]
+      // Keep MTC Verification concise (material grade + hardness range + heat treatment code, no verbose NDT paragraphs)
+      const shortHardness = (header?.notes || [])
+        .map((n) => {
+          const hb = n.match(/\b(\d{2,3}\s*[-–]\s*\d{2,3}\s*(?:HBW|BHN|HRC))\b/i);
+          const ht = n.match(/\b(NQT|NORMALIZ\w*|QUENCH\w*)\b/i);
+          return [hb ? `Hardness ${hb[1].toUpperCase()}` : '', ht ? 'Heat Treatment: NQT' : '']
+            .filter(Boolean)
+            .join(', ');
+        })
+        .filter(Boolean)[0];
+      const matNote = [header?.material ? `Material ${header.material}` : '', shortHardness]
         .filter(Boolean)
         .join(' | ');
 
@@ -924,12 +1396,15 @@ export function createDefaultMsaConfigs(
   generalTolDistance: number | null = 0.25
 ): MsaStudyConfig[] {
   const numericDims = balloons
-    .filter(
-      (b) =>
-        !b.isVisual &&
-        !['gdt', 'thread', 'surface_finish', 'process', 'chamfer', 'radius'].includes(b.featureType) &&
-        nominalNumber(b) !== null
-    )
+    .filter((b) => {
+      if (b.isVisual) return false;
+      if (['gdt', 'thread', 'surface_finish', 'process', 'chamfer', 'radius', 'angle', 'other'].includes(b.featureType)) {
+        return false;
+      }
+      const n = nominalNumber(b);
+      // Exclude split ISO-fit orphans (< 1 mm) or tiny pilot holes (< 5 mm) from Variable MSA studies
+      return n !== null && n >= 5;
+    })
     .sort((a, b) => {
       // 1. Prioritize CTQ / special characteristics
       const aCtq = a.ctq && a.ctq !== '-' ? 1 : 0;
@@ -962,13 +1437,21 @@ export function createDefaultMsaConfigs(
   ): { inst: { name: string; id: string; range: string }; dim: BalloonItem | null } {
     // Find best matching dimension + an instrument whose type AND numeric range cover it
     for (const kw of preferredGageKeywords) {
-      const matchingDims = numericDims.filter(
-        (b) => !usedIds.has(b.id) && b.measuringMethod.toLowerCase().includes(kw)
-      );
+      const matchingDims = numericDims.filter((b) => {
+        if (usedIds.has(b.id)) return false;
+        const mLow = b.measuringMethod.toLowerCase();
+        // Do not match Inner Groove Vernier or Depth Vernier when looking for standard Digital Vernier Caliper
+        if (kw === 'vernier') {
+          return mLow.includes('vernier') && !mLow.includes('groove') && !mLow.includes('depth');
+        }
+        return mLow.includes(kw);
+      });
       for (const dim of matchingDims) {
         const nom = nominalNumber(dim)!;
         const inst = instruments.find((i) => {
-          if (!i.instrument_name.toLowerCase().includes(kw)) return false;
+          const iLow = i.instrument_name.toLowerCase();
+          if (kw === 'vernier' && (iLow.includes('groove') || iLow.includes('depth'))) return false;
+          if (!iLow.includes(kw)) return false;
           const rng = parseInstrumentRange(i.range_spec);
           return !rng || (nom >= rng[0] && nom <= rng[1]);
         });

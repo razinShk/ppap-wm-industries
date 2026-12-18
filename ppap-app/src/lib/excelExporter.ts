@@ -16,6 +16,7 @@ import type {
 import { sanitizeCustomerName } from './engineeringRules';
 import { logGeneratedReport } from './adminTelemetry';
 import {
+  addAttributeSpcSheet,
   addControlPlanSheet,
   addIndexSheet,
   addMsaSheet,
@@ -197,33 +198,50 @@ function addCheckingAidSheet(
   header: DrawingHeader,
   balloons: BalloonItem[],
   instruments: InstrumentItem[],
-  settings?: PlantSettings | null
+  settings?: PlantSettings | null,
+  controlPlanRows?: ControlPlanRow[],
+  checkingAidRev = '0'
 ) {
   if (instruments.length === 0) return;
   const numberedBalloons = balloons.filter((b) => !b.isVisual);
-  const usedMethods = new Set(
-    numberedBalloons.map((b) => (b.measuringMethod || '').toLowerCase())
-  );
+  const usedMethods = new Set<string>([
+    ...numberedBalloons.map((b) => (b.measuringMethod || '').toLowerCase()),
+    ...(controlPlanRows || []).map((r) => (r.evaluationTechnique || '').toLowerCase()),
+  ]);
 
-  // Collect actual thread tokens present on the drawing (e.g., "m10", "m88", "g1/2")
-  const drawingThreads = new Set<string>();
+  // Collect actual internal (plug) vs external (ring) thread tokens present on the drawing
+  const plugThreads = new Set<string>();
+  const ringThreads = new Set<string>();
   for (const b of numberedBalloons) {
-    if (b.featureType === 'thread' || (b.measuringMethod || '').toLowerCase().includes('thread')) {
+    const mLow = (b.measuringMethod || '').toLowerCase();
+    if (b.featureType === 'thread' || mLow.includes('thread')) {
       const tok = extractThreadToken(`${b.specification} ${b.nominal} ${b.rawText || ''}`);
-      if (tok) drawingThreads.add(tok);
+      if (tok) {
+        if (mLow.includes('ring')) ringThreads.add(tok);
+        else plugThreads.add(tok);
+      }
     }
   }
+
+  // Compute bore diameter bounds so we pick the right Bore Gauge range (e.g. 50-150 instead of both 0-150 and 50-150)
+  const boreNoms = numberedBalloons
+    .filter((b) => (b.measuringMethod || '').toLowerCase().includes('bore'))
+    .map((b) => parseFloat((b.nominal || b.specification || '').replace(/[^\d.]/g, '')))
+    .filter((n) => Number.isFinite(n));
+  const allBoresAtLeast50 = boreNoms.length > 0 && boreNoms.every((n) => n >= 50);
 
   const matched = instruments.filter((inst) => {
     const name = inst.instrument_name.toLowerCase();
     const rng = parseRangeSpec(inst.range_spec);
 
-    // 1. Thread gauges: match exact thread size from drawing (e.g. M10 only, not M22 or G1/2)
+    // 1. Thread Ring vs Thread Plug gauges: match exact thread size AND ring/plug type
     if (name.includes('thread')) {
-      if (drawingThreads.size === 0) return false;
+      const isRingInst = name.includes('ring');
+      const targetSet = isRingInst ? ringThreads : plugThreads;
+      if (targetSet.size === 0) return false;
       const instTok = extractThreadToken(`${inst.instrument_name} ${inst.range_spec}`);
       if (!instTok) return true;
-      return drawingThreads.has(instTok);
+      return targetSet.has(instTok);
     }
 
     // 2. Bore & Micrometer gauges: require method match AND at least one balloon nominal inside range
@@ -232,21 +250,49 @@ function addCheckingAidSheet(
       const matchingDims = numberedBalloons.filter((b) =>
         (b.measuringMethod || '').toLowerCase().includes(kw)
       );
-      if (matchingDims.length === 0) return false;
-      if (!rng) return true;
+      const cpUsesKw = Array.from(usedMethods).some((m) => m.includes(kw));
+      if (matchingDims.length === 0 && !cpUsesKw) return false;
+      if (name.includes('bore') && rng && rng[0] === 0 && rng[1] === 150 && allBoresAtLeast50) {
+        // Prefer dedicated 50-150 mm Mitutoyo Bore Gauge when all bores are >= 50 mm
+        const has50To150 = instruments.some((other) => {
+          if (!other.instrument_name.toLowerCase().includes('bore')) return false;
+          const r2 = parseRangeSpec(other.range_spec);
+          return Boolean(r2 && r2[0] === 50 && r2[1] === 150);
+        });
+        if (has50To150) return false;
+      }
+      if (!rng || matchingDims.length === 0) return true;
       return matchingDims.some((b) => {
         const nom = parseFloat((b.nominal || b.specification || '').replace(/[^\d.]/g, ''));
         return !Number.isFinite(nom) || (nom >= rng[0] && nom <= rng[1]);
       });
     }
 
-    // 3. General instruments (Vernier, Height Gauge, Surface Roughness, etc.)
+    // 3. Specific Vernier subtypes (Depth Vernier vs Inner Groove Vernier vs standard Digital Vernier Caliper)
+    if (name.includes('depth')) {
+      return Array.from(usedMethods).some((m) => m.includes('depth'));
+    }
+    if (name.includes('groove')) {
+      return Array.from(usedMethods).some((m) => m.includes('groove'));
+    }
+    if (name.includes('vernier')) {
+      return Array.from(usedMethods).some(
+        (m) => (m.includes('vernier') || m.includes('vc')) && !m.includes('depth') && !m.includes('groove')
+      );
+    }
+
+    // 4. General metrology instruments
     for (const m of usedMethods) {
       if (
-        (m.includes('vernier') && name.includes('vernier')) ||
         (m.includes('height') && name.includes('height')) ||
         (m.includes('roughness') && name.includes('roughness')) ||
-        (m.includes('radius') && name.includes('radius')) ||
+        ((m.includes('radius') || m.includes('profile')) && (name.includes('radius') || name.includes('profile'))) ||
+        ((m.includes('dial') || m.includes('cmm')) && (name.includes('dial') || name.includes('cmm'))) ||
+        ((m.includes('hardness') || m.includes('rockwell') || m.includes('hrc')) &&
+          (name.includes('hardness') || name.includes('rockwell'))) ||
+        ((m.includes('optical') || m.includes('comparator') || m.includes('projector')) &&
+          (name.includes('optical') || name.includes('comparator') || name.includes('projector'))) ||
+        ((m.includes('centering') || m.includes('center')) && name.includes('centering')) ||
         (m.includes('pin') && name.includes('pin'))
       ) {
         return true;
@@ -273,7 +319,7 @@ function addCheckingAidSheet(
   [8, 28, 18, 26, 14, 14, 15, 15].forEach((w, i) => (ws.getColumn(i + 1).width = w));
 
   ws.mergeCells('A1:H1');
-  ws.getCell('A1').value = `List of Checking Aids — WMI/CA/01 Rev-${header.drawingRev || '00'}`;
+  ws.getCell('A1').value = `List of Checking Aids — WMI/CA/01 Rev-${checkingAidRev}`;
   styleCell(ws.getCell('A1'), { bold: true, size: 13, fill: 'FFE2E8F0' });
   ws.getRow(1).height = 24;
 
@@ -712,7 +758,24 @@ export async function exportDimensionalResultExcel(
       addControlPlanSheet(wb, header, extras.controlPlanRows, extras.plantSettings);
     }
     if (extras?.spc) {
-      addSpcSheet(wb, header, extras.spc, extras.plantSettings);
+      const ctqThreads = balloons.filter(
+        (b) => !b.isVisual && b.featureType === 'thread' && Boolean(b.ctq)
+      );
+      if (ctqThreads.length > 0) {
+        addSpcSheet(wb, header, extras.spc, extras.plantSettings, 'SPC 1');
+        ctqThreads.slice(0, 2).forEach((tb, idx) => {
+          addAttributeSpcSheet(
+            wb,
+            `SPC ${idx + 2}`,
+            header,
+            tb.specification || tb.nominal,
+            tb.measuringMethod || 'Thread Gauge',
+            extras.plantSettings
+          );
+        });
+      } else {
+        addSpcSheet(wb, header, extras.spc, extras.plantSettings, 'SPC');
+      }
     }
     if (extras?.msaStudies) {
       for (const m of extras.msaStudies) {
@@ -722,7 +785,15 @@ export async function exportDimensionalResultExcel(
     buildDimensionalResultSheet();
     addQualifiedLabSheet(wb, header, extras?.plantSettings);
     if (extras?.instruments && extras.instruments.length > 0) {
-      addCheckingAidSheet(wb, header, balloons, extras.instruments, extras.plantSettings);
+      addCheckingAidSheet(
+        wb,
+        header,
+        balloons,
+        extras.instruments,
+        extras.plantSettings,
+        extras.controlPlanRows,
+        extras.psw?.checkingAidRev ?? '0'
+      );
     }
     if (extras?.packaging) {
       addPackagingSheet(wb, header, extras.packaging);

@@ -49,12 +49,12 @@ export function normalizeGdtLabel(dim: RawVisionDimension): { parameter: string;
 export function normalizeCtq(rawCtq?: string): string {
   const c = (rawCtq || '').trim().toUpperCase();
   if (!c || c === 'NA' || c === '-' || c === 'NONE') return '';
-  if (['C', 'CRITICAL'].includes(c)) return 'C';
-  if (['S', 'SAFETY'].includes(c)) return 'S';
-  if (['F', 'FFF', 'FORM FIT FUNCTION'].includes(c)) return 'F';
-  if (['SC', 'SIGNIFICANT'].includes(c)) return 'SC';
-  if (['P', 'PROCESS'].includes(c)) return 'P';
-  return c.slice(0, 4);
+  // WM Industries & Hidromas PPAP standard uses 'C' consistently across Dimensional Result, Control Plan, and PFMEA
+  if (['C', 'CRITICAL', 'S', 'SAFETY', 'F', 'FFF', 'FORM FIT FUNCTION', 'SC', 'SIGNIFICANT'].includes(c)) {
+    return 'C';
+  }
+  if (['P', 'PROCESS'].includes(c)) return 'C';
+  return 'C';
 }
 
 /**
@@ -169,11 +169,48 @@ export function parseToleranceAndLimits(
     };
   }
 
-  // 4. Threads (M22x1.5, M10x1.5, M88x2, M8x1, G1/2)
-  if (dim.featureType === 'thread' || /^M\d+/i.test(cleanNom) || /^G\d+/i.test(cleanNom)) {
+  // 4. Threads (M22x1.5, M10x1.5, M106x2, M8x1, G1/2) — never strip "M" or pitch to bare "106" / "8"!
+  if (
+    dim.featureType === 'thread' ||
+    /^M\d+/i.test(cleanNom) ||
+    /^M\d+/i.test(cleanRaw) ||
+    /^G\d+\s*[/]\s*\d+/i.test(cleanNom) ||
+    /^G\d+\s*[/]\s*\d+/i.test(cleanRaw)
+  ) {
+    const combinedThreadSrc = `${cleanRaw} ${cleanNom}`.trim();
+    const metricFull = combinedThreadSrc.match(/\b(M\s*\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)?)/i);
+    const bspFull = combinedThreadSrc.match(/\b(G\s*\d+\s*[/]\s*\d+"?(?:\s*BSP)?)/i);
+    let threadSpec = '';
+    if (metricFull) {
+      threadSpec = metricFull[1]
+        .replace(/\s+/g, '')
+        .replace(/^m/i, 'M')
+        .replace(/[xX×]/, ' x ');
+    } else if (bspFull) {
+      threadSpec = bspFull[1].toUpperCase().replace(/\s+/g, ' ').trim();
+    } else if (/^\d+(?:\.\d+)?$/.test(cleanNom)) {
+      threadSpec = `M${cleanNom}`;
+    } else {
+      threadSpec = cleanRaw || cleanNom;
+    }
     return {
       parameter: parameter || 'Thread',
-      specification: cleanNom || cleanRaw,
+      specification: threadSpec,
+      minVal: '-',
+      maxVal: '-',
+      tolSpan: null,
+      nomNum: null,
+    };
+  }
+
+  // 4b. Center Drill / DIN 332 A4 form callouts — never apply general tolerance ±0.25!
+  if (
+    /\b(din\s*332|a4\s*size|cent(?:er|re)\s*(?:hole|drill))\b/i.test(`${parameter} ${cleanRaw} ${cleanNom}`)
+  ) {
+    const isA4 = /a4|din\s*332/i.test(`${parameter} ${cleanRaw} ${cleanNom}`);
+    return {
+      parameter: isA4 ? 'Centre Drill' : parameter,
+      specification: isA4 ? 'A4 Size' : cleanRaw || cleanNom,
       minVal: '-',
       maxVal: '-',
       tolSpan: null,
@@ -311,8 +348,12 @@ export function parseToleranceAndLimits(
       ? 'Ø'
       : '';
 
+  const tolSource = cleanTol || cleanRaw.replace(/^[ØøΦφ]?\s*\d+(?:\.\d+)?\s*/, '');
+  const fitMatch = `${cleanTol} ${cleanRaw}`.match(/\b([A-HJ-Za-hj-z]{1,2}\d{1,2})\b/);
+  const fitBadge = fitMatch && !/^(M\d|G\d|R\d|A4)/i.test(fitMatch[1]) ? ` ${fitMatch[1]}` : '';
+
   // Case A: ± or +/- bilateral tolerance (explicit — never overridden by general tolerance)
-  const biMatch = cleanTol.match(/(?:±|\+\/-)\s*([\d.]+)/);
+  const biMatch = tolSource.match(/(?:±|\+\/-)\s*([\d.]+)/);
   if (biMatch) {
     const t = parseFloat(biMatch[1]);
     return {
@@ -326,7 +367,7 @@ export function parseToleranceAndLimits(
   }
 
   // Case B: Asymmetric or unilateral with slash: "+0.1/0", "+0.36/+0.17", "0/-0.2"
-  const asymMatch = cleanTol.match(/([+-]?[\d.]+)\s*\/\s*([+-]?[\d.]+)/);
+  const asymMatch = tolSource.match(/([+-]?[\d.]+)\s*\/\s*([+-]?[\d.]+)/);
   if (asymMatch) {
     const a = parseFloat(asymMatch[1]);
     const b = parseFloat(asymMatch[2]);
@@ -340,7 +381,7 @@ export function parseToleranceAndLimits(
           : `${hi >= 0 ? '+' : ''}${roundClean(hi)}/${lo >= 0 ? '+' : ''}${roundClean(lo)}`;
     return {
       parameter,
-      specification: `${diaPrefix}${roundClean(nomNum)} ${tolLabel}${typTag}`,
+      specification: `${diaPrefix}${roundClean(nomNum)}${fitBadge} ${tolLabel}${typTag}`,
       minVal: roundClean(nomNum + lo),
       maxVal: roundClean(nomNum + hi),
       tolSpan: hi - lo,
@@ -443,19 +484,27 @@ export function recommendGageAndLC(
   }
 
   // 3. Threads — distinguish external (Thread Ring Gauge) vs internal (Thread Plug Gauge)
-  if (featureType === 'thread' || p.includes('tap') || /\bm\d+x/i.test(p)) {
-    if (threadType === 'external') {
+  if (featureType === 'thread' || p.includes('tap') || /\bm\d+\s*[x×]/i.test(p) || /\bm\d+\b/i.test(rawText)) {
+    if (threadType === 'external' || /\b(stem\s*thread|od\s*thread|external)\b/i.test(p)) {
       return { measuringMethod: 'Thread Ring Gauge', leastCount: 'GO / NO-GO' };
     }
-    if (threadType === 'internal' || p.includes('tap') || p.includes('furo') || p.includes('bleeder')) {
+    if (
+      threadType === 'internal' ||
+      /\b(tap|tapping|port\s*thread|furo|bleeder|internal|id\s*thread)\b/i.test(p)
+    ) {
       return { measuringMethod: 'Thread Plug Gauge', leastCount: 'GO / NO-GO' };
     }
-    // Heuristic fallback by thread major diameter when threadType wasn't explicitly set
-    const mMatch = p.match(/\bm(\d+)/i);
-    if (mMatch && Number(mMatch[1]) >= 45 && !p.includes('rod eye') && !p.includes('internal')) {
+    // Heuristic fallback by thread major diameter: M45+ stem threads are external -> Thread Ring Gauge
+    const mMatch = `${rawText} ${parameter}`.match(/\bM\s*(\d+)/i);
+    if (mMatch && Number(mMatch[1]) >= 45) {
       return { measuringMethod: 'Thread Ring Gauge', leastCount: 'GO / NO-GO' };
     }
     return { measuringMethod: 'Thread Plug Gauge', leastCount: 'GO / NO-GO' };
+  }
+
+  // 3b. Center Drill / A4 Size
+  if (/\b(din\s*332|a4\s*size|cent(?:er|re)\s*(?:hole|drill))\b/i.test(p)) {
+    return { measuringMethod: 'Centering Plug Gauge / Visual', leastCount: 'As per Std' };
   }
 
   // 4. Angles (60°, etc.) -> Optical Comparator / Profile Projector (never Vernier Caliper)
@@ -482,23 +531,7 @@ export function recommendGageAndLC(
     return { measuringMethod: 'Depth Vernier', leastCount: 'LC: 0.01' };
   }
 
-  // 7. Center distance / Height
-  if (
-    featureType === 'center_distance' ||
-    p.includes('c.d.') ||
-    p.includes('center') ||
-    p.includes('centre') ||
-    p.includes('height')
-  ) {
-    return { measuringMethod: 'Height Gauge', leastCount: 'LC: 0.01' };
-  }
-
-  // 8. Radius / Chamfer
-  if (featureType === 'radius' || featureType === 'chamfer' || p.includes('radius') || p.includes('chamfer')) {
-    return { measuringMethod: 'Radius / Profile Gauge', leastCount: 'LC: 0.01' };
-  }
-
-  // 9. Grooves & Bores (size-aware: small holes <= 6mm like Ø1.6 cannot use a Bore Gauge!)
+  // 7. Grooves & Bores (checked BEFORE "center" keyword so "Center Hole ID" never gets Height Gauge!)
   if (p.includes('groove') && (p.includes('dia') || p.includes('id'))) {
     return { measuringMethod: 'Inner Groove Vernier', leastCount: 'LC: 0.01' };
   }
@@ -506,14 +539,33 @@ export function recommendGageAndLC(
     if (nomNum !== null && nomNum <= 6) {
       return { measuringMethod: 'Pin Gauge / Optical Measurement', leastCount: 'LC: 0.001' };
     }
-    if (tolSpan !== null && tolSpan <= 0.15) {
+    if (tolSpan !== null && tolSpan <= 0.4) {
       return { measuringMethod: 'Bore Gauge', leastCount: 'LC: 0.001' };
     }
-    // Standard non-precision drilled holes (6 < Ø <= 16 mm, loose/general tol) use Vernier Caliper
-    if (nomNum !== null && nomNum <= 16) {
+    // Standard non-precision drilled holes (6 < Ø <= 18 mm, loose/general tol like Ø17 ±0.5) use Vernier Caliper
+    if (nomNum !== null && nomNum <= 18) {
       return { measuringMethod: 'Vernier Caliper', leastCount: 'LC: 0.01' };
     }
     return { measuringMethod: 'Bore Gauge', leastCount: 'LC: 0.01' };
+  }
+
+  // 8. Center distance / Height
+  if (
+    featureType === 'center_distance' ||
+    p.includes('c.d.') ||
+    p.includes('center distance') ||
+    p.includes('centre distance') ||
+    p.includes('height')
+  ) {
+    return { measuringMethod: 'Height Gauge', leastCount: 'LC: 0.01' };
+  }
+
+  // 9. Radius / Chamfer (WM Industries uses Radius Gauge for radii and Vernier Caliper / Chamfer Gauge for chamfers)
+  if (featureType === 'radius' || p.includes('radius')) {
+    return { measuringMethod: 'Radius / Profile Gauge', leastCount: 'LC: 0.01' };
+  }
+  if (featureType === 'chamfer' || p.includes('chamfer')) {
+    return { measuringMethod: 'Vernier Caliper', leastCount: 'LC: 0.01' };
   }
 
   // 10. Outer Diameters / Pins
@@ -611,10 +663,112 @@ export function filterAndDeduplicateDimensions(
     return true;
   });
 
+  // Pass 0a: Merge split ISO Fit Grade detections (e.g. "D10 +0.36/+0.17") onto their adjacent bore/shaft diameter (e.g. "Ø199")
+  const consumedIndices = new Set<number>();
+  const preMerged: RawVisionDimension[] = valid.map((d) => ({ ...d }));
+
+  for (let i = 0; i < preMerged.length; i++) {
+    const fitItem = preMerged[i];
+    const fitNom = (fitItem.nominal || '').trim();
+    const fitRaw = (fitItem.rawText || '').trim();
+    const isStandaloneFit =
+      /^[A-HJ-Za-hj-z]{1,2}\d{1,2}$/.test(fitNom) &&
+      !/^(M\d|G\d|R\d|A4)$/i.test(fitNom);
+    if (!isStandaloneFit) continue;
+
+    const fcx = (fitItem.bbox[1] + fitItem.bbox[3]) / 2;
+    const fcy = (fitItem.bbox[0] + fitItem.bbox[2]) / 2;
+    let bestIdx = -1;
+    let bestDist = 140;
+
+    for (let j = 0; j < preMerged.length; j++) {
+      if (i === j || consumedIndices.has(j)) continue;
+      const target = preMerged[j];
+      if (
+        !['inner_diameter', 'outer_diameter', 'bore', 'length', 'depth'].includes(target.featureType)
+      ) {
+        continue;
+      }
+      if ((target.tolerance || '').trim() !== '') continue;
+      const tcx = (target.bbox[1] + target.bbox[3]) / 2;
+      const tcy = (target.bbox[0] + target.bbox[2]) / 2;
+      const dist = Math.hypot(fcx - tcx, fcy - tcy);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestIdx = j;
+      }
+    }
+
+    if (bestIdx !== -1) {
+      const target = preMerged[bestIdx];
+      const extractedTol =
+        (fitItem.tolerance || '').trim() ||
+        (fitRaw.match(/([+-]?[\d.]+\s*\/\s*[+-]?[\d.]+|[±]\s*[\d.]+)/)?.[1] ?? '');
+      preMerged[bestIdx] = {
+        ...target,
+        tolerance: `${fitNom} ${extractedTol}`.trim(),
+        rawText: `${target.rawText || target.nominal} ${fitNom} ${extractedTol}`.trim(),
+        ctq: target.ctq || fitItem.ctq,
+      };
+      consumedIndices.add(i);
+    }
+  }
+
+  // Pass 0b: Consolidate split DIN 332 / A4 Center-Hole sub-callouts (pilot Ø1.6..Ø4, depth 2..5, angle 60°) into ONE "Centre Drill (A4 Size)"
+  const centerSubIndices: number[] = [];
+  for (let i = 0; i < preMerged.length; i++) {
+    if (consumedIndices.has(i)) continue;
+    const d = preMerged[i];
+    const txt = `${d.parameter || ''} ${d.rawText || ''} ${d.nominal || ''}`.toLowerCase();
+    const nomVal = parseFloat((d.nominal || '').replace(/[^\d.]/g, ''));
+    const hasExplicitTol = Boolean((d.tolerance || '').trim());
+    const isExplicitCenterLabel = /\b(cent(?:er|re)\s*(?:hole|drill)|din\s*332|a4\s*size)\b/i.test(txt);
+    const isPilotDia =
+      !hasExplicitTol &&
+      (d.featureType === 'inner_diameter' || d.featureType === 'bore') &&
+      Number.isFinite(nomVal) &&
+      nomVal >= 1.5 &&
+      nomVal <= 4.2;
+    const isPilotDepth =
+      !hasExplicitTol && d.featureType === 'depth' && Number.isFinite(nomVal) && nomVal >= 2 && nomVal <= 5;
+    const isCenterAngle = !hasExplicitTol && d.featureType === 'angle' && Math.abs(nomVal - 60) < 0.5;
+
+    if (isExplicitCenterLabel || isPilotDia || isPilotDepth || isCenterAngle) {
+      centerSubIndices.push(i);
+    }
+  }
+  if (centerSubIndices.length >= 2) {
+    // Verify they form a tight detail cluster (< 180 normalized distance from the cluster anchor)
+    const anchor = preMerged[centerSubIndices[0]];
+    const acx = (anchor.bbox[1] + anchor.bbox[3]) / 2;
+    const acy = (anchor.bbox[0] + anchor.bbox[2]) / 2;
+    const cluster = centerSubIndices.filter((idx) => {
+      const b = preMerged[idx].bbox;
+      return Math.hypot((b[1] + b[3]) / 2 - acx, (b[0] + b[2]) / 2 - acy) < 185;
+    });
+    if (cluster.length >= 2) {
+      const keepIdx = cluster[0];
+      preMerged[keepIdx] = {
+        ...preMerged[keepIdx],
+        parameter: 'Centre Drill',
+        rawText: 'Centre A4 Size (DIN 332)',
+        nominal: 'A4 Size',
+        tolerance: '',
+        featureType: 'other',
+        isReference: false,
+      };
+      for (let k = 1; k < cluster.length; k++) {
+        consumedIndices.add(cluster[k]);
+      }
+    }
+  }
+
+  const activeValid = preMerged.filter((_, idx) => !consumedIndices.has(idx));
+
   const merged: RawVisionDimension[] = [];
   const seenSurfaceFinish = new Set<string>();
 
-  for (const rawCand of valid) {
+  for (const rawCand of activeValid) {
     // Dynamic No-Ø Diameter Guard: if AI labeled a dimension without Ø/DIA/HOLE/BORE as Diameter (e.g. "(260)"),
     // reclassify it to Length so linear dimensions never appear as Outer/Inner Diameter on any drawing.
     const rawCheck = `${rawCand.rawText || ''} ${rawCand.nominal || ''}`;
@@ -653,10 +807,6 @@ export function filterAndDeduplicateDimensions(
 
       // Do NOT merge two distinct process items stacked in the same callout block (e.g., 50±2, 45±3 HRC, 1±0.5)
       if (cand.featureType === 'process' && existing.featureType === 'process' && cNom !== eNom) {
-        return false;
-      }
-      // Do NOT merge separate Ø199 and D10 items even if adjacent
-      if (cNom !== eNom && ((cNom === 'd10' || eNom === 'd10') || (cNom === '199' || eNom === '199'))) {
         return false;
       }
 

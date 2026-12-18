@@ -583,26 +583,106 @@ export async function generatePfmeaWithAI(opts: {
       if (!pollRes.ok) throw new Error(pollJson?.error || `PFMEA AI poll error (${pollRes.status})`);
       if (pollJson.status === 'succeeded') {
         const list = Array.isArray(pollJson.data?.pfmea) ? pollJson.data.pfmea : [];
-        const rows: PfmeaRow[] = list.map((r: any) => ({
+        // Enforce 1-to-1 operation alignment with PFD steps (never emit duplicate Op 30 rows, normalize CC to 'C')
+        const rawRows: PfmeaRow[] = list.map((r: any) => ({
           id: crypto.randomUUID(),
-          opNo: String(r.opNo || ''),
-          processStep: String(r.processStep || ''),
-          failureMode: String(r.failureMode || ''),
-          effectNext: String(r.effectNext || ''),
-          effectCustomer: String(r.effectCustomer || ''),
-          effectEndUser: String(r.effectEndUser || ''),
-          cc: String(r.cc || ''),
+          opNo: String(r.opNo || '').trim(),
+          processStep: String(r.processStep || '').trim(),
+          failureMode: String(r.failureMode || '').trim(),
+          effectNext: String(r.effectNext || '').trim(),
+          effectCustomer: String(r.effectCustomer || '').trim(),
+          effectEndUser: String(r.effectEndUser || '').trim(),
+          cc: String(r.cc || '').trim() ? 'C' : '',
           sev: Number(r.sev) || 7,
-          causeMan: String(r.causeMan || ''),
-          causeMachine: String(r.causeMachine || ''),
-          causeMethod: String(r.causeMethod || ''),
+          causeMan: String(r.causeMan || '').trim(),
+          causeMachine: String(r.causeMachine || '').trim(),
+          causeMethod: String(r.causeMethod || '').trim(),
           occ: Number(r.occ) || 2,
-          preventionControl: String(r.preventionControl || ''),
-          detectionControl: String(r.detectionControl || ''),
+          preventionControl: String(r.preventionControl || '').trim(),
+          detectionControl: String(r.detectionControl || '').trim(),
           det: Number(r.det) || 3,
-          recommendedAction: String(r.recommendedAction || 'Rework If Possible'),
-          responsibility: String(r.responsibility || 'PRD/QA'),
+          recommendedAction: String(r.recommendedAction || 'Rework If Possible').trim(),
+          responsibility: String(r.responsibility || 'PRD/QA').trim(),
         }));
+
+        const byOp = new Map<string, PfmeaRow>();
+        for (const r of rawRows) {
+          const opKey = r.opNo || r.processStep.split('/')[0]?.trim() || '';
+          const existing = byOp.get(opKey);
+          if (!existing) {
+            byOp.set(opKey, { ...r, opNo: opKey });
+          } else {
+            // Merge split sub-rows for the same Op No (e.g. Op 30 Turning + Op 30 Threading -> single Op 30 row)
+            byOp.set(opKey, {
+              ...existing,
+              failureMode: `${existing.failureMode} / ${r.failureMode}`,
+              cc: existing.cc || r.cc ? 'C' : '',
+              sev: Math.max(existing.sev, r.sev),
+              occ: Math.max(existing.occ, r.occ),
+              det: Math.max(existing.det, r.det),
+              detectionControl: existing.detectionControl.includes(r.detectionControl)
+                ? existing.detectionControl
+                : `${existing.detectionControl} ${r.detectionControl}`.trim(),
+            });
+          }
+        }
+
+        const rows: PfmeaRow[] =
+          opts.steps.length > 0
+            ? opts.steps.map((s) => {
+                const key = String(s.step);
+                const hit = byOp.get(key);
+                const opLow = `${s.operation} ${s.machine}`.toLowerCase();
+                const isAdminOrFinal =
+                  opLow.includes('incoming') ||
+                  opLow.includes('inward') ||
+                  opLow.includes('marking') ||
+                  opLow.includes('etch') ||
+                  opLow.includes('final') ||
+                  opLow.includes('pdi') ||
+                  opLow.includes('storage') ||
+                  opLow.includes('store');
+                const stepHasCtq = opts.balloons.some(
+                  (b) => !b.isVisual && String(b.operationNo) === key && Boolean(b.ctq)
+                );
+                const shouldMarkC =
+                  !isAdminOrFinal &&
+                  (Boolean(hit?.cc) ||
+                    stepHasCtq ||
+                    opLow.includes('pin dia finish') ||
+                    opLow.includes('od thread') ||
+                    opLow.includes('finish boring') ||
+                    opLow.includes('main bore'));
+                if (hit) {
+                  return {
+                    ...hit,
+                    opNo: key,
+                    processStep: `${s.step} / ${s.operation}`,
+                    cc: shouldMarkC ? 'C' : '',
+                  };
+                }
+                return {
+                  id: crypto.randomUUID(),
+                  opNo: key,
+                  processStep: `${s.step} / ${s.operation}`,
+                  failureMode: `Dimensional or visual deviation during ${s.operation}`,
+                  effectNext: 'Improper fitment or rework at subsequent operation.',
+                  effectCustomer: 'Assembly rejection at customer line.',
+                  effectEndUser: 'Reduced service life in field.',
+                  cc: shouldMarkC ? 'C' : '',
+                  sev: shouldMarkC ? 8 : 7,
+                  causeMan: 'Operator setup or tool offset error.',
+                  causeMachine: 'Tool wear or spindle drift.',
+                  causeMethod: 'Missed in-process verification.',
+                  occ: 2,
+                  preventionControl: 'Approved CNC program and scheduled insert change.',
+                  detectionControl: s.controlMethod || 'First-Piece & In-Process Inspection.',
+                  det: 3,
+                  recommendedAction: 'Rework If Possible',
+                  responsibility: isAdminOrFinal ? 'QA' : 'PRD/QA',
+                };
+              })
+            : Array.from(byOp.values());
 
         logAiCall({
           featureName: 'Tailor PFMEA (AI)',
