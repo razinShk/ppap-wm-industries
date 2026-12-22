@@ -36,6 +36,7 @@ import {
   Table2,
   Image as ImageIcon,
   PlayCircle,
+  Cpu,
 } from 'lucide-react';
 import type {
   BalloonItem,
@@ -97,6 +98,12 @@ import { ComparePanel } from './components/ComparePanel';
 import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
+import {
+  AI_MODEL_OPTIONS,
+  aiModelLabel,
+  getSelectedAiModel,
+  setSelectedAiModel,
+} from './lib/aiModels';
 import {
   deletePersistedDrawing,
   loadPersistedDrawing,
@@ -226,6 +233,15 @@ export default function App() {
     }
   });
   const [demoStep, setDemoStep] = useState(0);
+  const [aiModel, setAiModel] = useState<string>(() => getSelectedAiModel());
+  const [customModelDraft, setCustomModelDraft] = useState('');
+  const isPresetModel = AI_MODEL_OPTIONS.some((m) => m.id === aiModel);
+
+  function changeAiModel(id: string) {
+    setAiModel(id);
+    setSelectedAiModel(id);
+    showToast(`AI model set to ${aiModelLabel(id)}`);
+  }
   const [demoEvents, setDemoEvents] = useState({
     drawingLoadCount: 0,
     autoBalloonRunCount: 0,
@@ -1591,6 +1607,55 @@ export default function App() {
                   <option value="single">Single Pass (1 API Call)</option>
                   <option value="deep">Deep Scan (5 Sequential Calls)</option>
                 </select>
+
+                {/* AI Model Selector (cheaper / faster models for testing) */}
+                <div
+                  data-tour="ai-model"
+                  className="flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-2 md:py-1"
+                  title={
+                    AI_MODEL_OPTIONS.find((m) => m.id === aiModel)?.note ||
+                    'Custom Replicate model (must accept prompt + image_input or images)'
+                  }
+                >
+                  <Cpu className="h-3.5 w-3.5 shrink-0 text-violet-600" />
+                  <select
+                    value={isPresetModel ? aiModel : '__custom__'}
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        setCustomModelDraft(isPresetModel ? '' : aiModel);
+                        setAiModel('__custom__');
+                      } else {
+                        changeAiModel(e.target.value);
+                      }
+                    }}
+                    aria-label="AI model"
+                    className="max-w-40 bg-transparent text-xs font-semibold text-violet-900 focus:outline-none"
+                  >
+                    {AI_MODEL_OPTIONS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                        {m.tier === 'cheap' ? ' · cheap' : m.tier === 'best' ? ' · best' : ''}
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom model…</option>
+                  </select>
+                  {(!isPresetModel || aiModel === '__custom__') && (
+                    <input
+                      value={customModelDraft || (aiModel !== '__custom__' ? aiModel : '')}
+                      onChange={(e) => setCustomModelDraft(e.target.value.trim())}
+                      onBlur={() => {
+                        if (/^[\w.-]+\/[\w.-]+$/.test(customModelDraft)) changeAiModel(customModelDraft);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && /^[\w.-]+\/[\w.-]+$/.test(customModelDraft)) {
+                          changeAiModel(customModelDraft);
+                        }
+                      }}
+                      placeholder="owner/model"
+                      className="w-32 rounded border border-violet-200 bg-white px-1.5 py-0.5 text-[11px] text-violet-900"
+                    />
+                  )}
+                </div>
 
                 {/* Auto-Balloon CTA */}
                 <button

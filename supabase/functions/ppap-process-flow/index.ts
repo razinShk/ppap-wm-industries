@@ -1,0 +1,225 @@
+import "jsr:@supabase/functions-js/edge-runtime.d.ts";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Methods": "POST, OPTIONS",
+};
+
+const EXTRACT_PFD_PROMPT = `You are a manufacturing process engineer for a CNC machining plant (WM Industries).
+Extract the complete Process Flow Diagram (PFD) from the provided document/image or text.
+
+Return ONLY valid JSON (no markdown fences, no commentary):
+{
+  "steps": [
+    {
+      "step": 10,
+      "symbol": "outsourced_inspect",
+      "operation": "Incoming Inward Inspection",
+      "machine": "Receiving stock / Inward area",
+      "productChars": "Raw Material Grade, Hardness, Forging Dimensions",
+      "processChars": "MTC Verification, Visual Quality",
+      "controlMethod": "Supplier MTC Review & Inward Inspection Log"
+    }
+  ]
+}
+
+Rules:
+- "step": integer step number (10, 20, 30, 40, ...).
+- "symbol": one of "receipt", "manufacture", "handling", "outsourced", "store", "inspect", "manufacture_inspect", "outsourced_inspect".
+- Fix minor OCR/spelling typos like "finesh" -> "Finish", "taping" -> "Tapping".
+- Always fill "machine" accurately based on the operation name:
+  * "Receiving stock / Inward area" for Op 10 Incoming
+  * "CNC Turning" for Turning / Facing / Centering / OD Threading
+  * "(HMC) Horizontal Milling Machine with Locator" for Total Length / Cross Bore / HMC Milling
+  * "VMC / Drilling Machine" ONLY for standalone Drilling & Tapping operations
+  * "Induction Hardening - Outsource / Receiving Area" for Hardening
+  * "Etching / Punch Station" for Identification Marking
+  * "Pre-Dispatch Bench" for Final Inspection
+  * "Finished Goods Store" for Storage.`;
+
+function buildMapBalloonsPrompt(partName: string, steps: any[], balloons: any[], hasImage: boolean) {
+  return `You are a senior CNC manufacturing & QA engineer at WM Industries performing precision BALLOON-TO-OPERATION MAPPING for PPAP Control Plan & PFMEA generation.
+${hasImage ? "LOOK CAREFULLY AT THE ATTACHED BALLOONED ENGINEERING DRAWING IMAGE! Locate EVERY red numbered balloon (#1, #2, ...) and trace its leader line to see the exact geometric feature on the part (counterbore depth vs cross-bore center-to-flat, one-side face C.D. vs cross-bore/tapping C.D., stem OD chamfer vs bore chamfer vs port chamfer, machined flat vs unmachined raw forging profile)." : ""}
+
+Part: ${partName || "Machined Automotive Component"}
+
+PROCESS FLOW DIAGRAM (STRICT PRIMARY SOURCE OF TRUTH — READ EVERY STEP'S operation, machine, AND productChars):
+${JSON.stringify(steps, null, 2)}
+
+Ballooned Characteristics to Map:
+${JSON.stringify(
+    balloons.map((b) => ({
+      balloonNo: b.balloonNo,
+      parameter: b.parameter,
+      specification: b.specification,
+      rawText: b.rawText || b.specification,
+      featureType: b.featureType,
+      isReference: Boolean(b.isReference),
+      measuringMethod: b.measuringMethod,
+      ctq: b.ctq,
+      centerXY: Array.isArray(b.bbox)
+        ? [Math.round((b.bbox[1] + b.bbox[3]) / 2), Math.round((b.bbox[0] + b.bbox[2]) / 2)]
+        : null,
+    })),
+    null,
+    2
+  )}
+
+STRICT VISUAL + PFD MAPPING RULES (WORKS FOR ANY PART FAMILY: BASE EYE, ROD EYE, TRUNNION, SHAFTS, BRACKETS):
+1. EXPLICIT PFD NUMBERS / FEATURES WIN FIRST:
+   - If a PFD step's "productChars" or "operation" explicitly names a dimension or feature (e.g. "106.80", "98.20", "75 K7", "84.0", "290.0", "135.30", "59.90", "Centre A4 / DIN 332", "OD Threading", "ID Finish Boring & Grooving", "Drilling & Tapping", "Induction Hardening"), map that balloon to THAT exact PFD step!
+2. TRACE EACH BALLOON ON THE DRAWING TO DISTINGUISH SIMILAR/DUPLICATE DIMENSIONS:
+   - Look at what geometry the balloon's dimension extension lines touch on the drawing:
+     * Features on the MAIN TURNED BORE / COUNTERBORE / ONE-SIDE FACE (e.g. counterbore ID Ø197/Ø154.5, through ID Ø186/Ø146, internal corner radius R0.8, axial counterbore step DEPTH 58/48, and ONE-SIDE FACE C.D. 105/95 measured from the counterbore face to the cross-bore axis) -> Map to the CNC Turning / ID Rough Turning operation (e.g. Op 20)!
+     * Features on the MILLED FLATS / CROSS-BORE / GREASE/TAPPED HOLES (e.g. Total Milled Length 260/240 across flats, Cross-Bore / Tapping Center Distances 105 & 118, Cross-Bore ID Ø65.1 +0.1/0, Perpendicularity ⊥ 0.10 A, Centre-to-Flat 58, Drilled holes Ø8.5 & Ø11, Drill Depth 13, Tapped Thread M10x1.5/M22x1.5/M8x1, Surface Finish Ra 3.2/Ra 2.5 on cross-bore/milled faces) -> Map to the HMC / Cross-Bore / Drilling & Tapping operation (e.g. Op 30, or separate Boring Op + Drilling/Tapping Op if the PFD splits them into two steps like Op 40 & Op 50)!
+     * On ROD EYES (with Centre Drilling -> OD Threading -> ID Finish Boring & Grooving -> Drilling & Tapping):
+       - DIN 332 center hole (Ø1.6 / Ø3.35, length 3, 60°) -> Centre Drilling / Facing & Centering op!
+       - Stem external thread (M88x2, M106x2), stem ODs (Ø88.8, Ø82.6 h9, Ø84.4, Ø106.8, Ø98.2), stem undercut/groove lengths (68, 24, 21, 5.2, 6.8, 2), stem chamfer (1x45° on thread), stem Ra 0.8, stem runout -> OD Threading / Stem Turning op!
+       - Eye main bore (Ø75 K7), circlip groove ID (Ø78 H12) & groove width (3 H13), eye thickness/depth (35, 27.8 H12), eye through-ID (Ø70), bore chamfer (1x45° on eye bore), bore Ra 0.8/1.6 -> ID Finish Boring & Grooving op!
+       - Grease/bleeder port thread (M8x1), port counterbore (Ø22), port depth (10, 1.4), port chamfer (1x45° in Detail B), port distance (84) -> Drilling & Tapping op!
+     * On TRUNNIONS (with Facing & Centering -> Rough/Finish Pin OD -> Hardening -> Main Bore ID & Side Faces -> Cross Drilling/Tapping):
+       - Overall pin-to-pin length (290/335/343) & DIN 332 center hole -> Facing & Centering op!
+       - Pin OD (Ø50/Ø59.9/Ø60), pin length (45/50/55/60), pin fillet radii (R3, R5, R6), pin chamfer, pin circularity/runout, pin Ra 1.6, "BEFORE INDUCTION" -> Pin Dia Finish op!
+       - Hardness (45±3 HRC), hardened case thickness (1±0.5), hardening length (50±2), "INDUCTION HARDENING" -> Hardening op!
+       - Main Bore ID (Ø135.3/Ø175.5/Ø199 + D10), body thickness/height (80/90/95/100), bore center distance (40/45/50), parallelism/perpendicularity/cylindricity/concentricity of main bore & faces -> Main Bore ID & Both Side Face Finish op!
+3. TRUE AS-FORGED RAW DIMENSIONS ONLY GO TO Op 10 (Incoming Inward Inspection):
+   - ONLY unmachined raw forging outer diameters (e.g. "(Ø227)", "(Ø217.7)", "(Ø179)") and unmachined raw forging body height/width (e.g. 163 on Base Eye 197, 42±1 forging head width on Rod Eye) go to Op 10!
+   - NEVER put machined features like "(260)" (milled total length) or "(Ø186)" (bored through-ID) into Op 10!
+4. NEVER map any dimensional balloon to Marking, Final Inspection, or Storage steps.
+5. ALSO REFINE SHOP-FLOOR PARAMETER NAME & FEATURE TYPE:
+   - Return "refinedParameter" (concise shop-floor Control Plan name, e.g. "One Side Face C.D.", "Through ID", "C-Bore ID", "Depth", "Total Length", "Center Distance", "Cross Bore ID", "Drill Dia", "Drill Depth", "Thread Tap", "Centre to Flat", "Forging OD", "Forging Length", "Surface Finish", "Perpendicularity") and "refinedFeatureType" (one of "inner_diameter", "outer_diameter", "length", "center_distance", "depth", "thread", "gdt", "radius", "chamfer", "angle", "surface_finish", "process") and "isAsForged" (boolean).
+
+Return ONLY valid JSON (no markdown fences):
+{
+  "mappings": [
+    {
+      "balloonNo": "1",
+      "operationNo": "20",
+      "operationName": "ID Rough Turning",
+      "refinedParameter": "Depth",
+      "refinedFeatureType": "depth",
+      "isAsForged": false
+    }
+  ]
+}`;
+}
+
+
+const DEFAULT_MODEL = "google/gemini-3-pro";
+
+function safeModel(m: unknown): string {
+  const s = typeof m === "string" ? m.trim() : "";
+  return /^[\w.-]+\/[\w.-]+$/.test(s) ? s : DEFAULT_MODEL;
+}
+
+// Different Replicate models name their image field differently:
+//  google/*  -> images ;  openai/* & others -> image_input (+ max_completion_tokens)
+function buildModelInput(model: string, prompt: string, imageDataUrl?: string) {
+  const input: Record<string, unknown> = { prompt };
+  if (model.startsWith("google/")) {
+    if (imageDataUrl) input.images = [imageDataUrl];
+  } else {
+    input.system_prompt = "You are a precise engineering assistant. Reply with ONLY the requested valid JSON, no markdown fences.";
+    input.temperature = 0.1;
+    input.max_completion_tokens = 16000;
+    if (imageDataUrl) input.image_input = [imageDataUrl];
+  }
+  return input;
+}
+
+async function startPrediction(token: string, prompt: string, imageDataUrl: string | undefined, model: string) {
+  const input = buildModelInput(model, prompt, imageDataUrl);
+
+  let createRes: Response | null = null;
+  for (let retry = 0; retry < 3; retry++) {
+    createRes = await fetch(`https://api.replicate.com/v1/models/${model}/predictions`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ input }),
+    });
+    if (![429, 502, 503, 504].includes(createRes.status)) break;
+    await new Promise((r) => setTimeout(r, 4000));
+  }
+  if (!createRes || !createRes.ok) {
+    const errText = createRes ? await createRes.text() : "No response";
+    throw new Error(`Replicate API error (${createRes?.status ?? 500}): ${errText}`);
+  }
+  return await createRes.json();
+}
+
+function parseOutput(prediction: any) {
+  const rawOutput = Array.isArray(prediction.output)
+    ? prediction.output.join("")
+    : String(prediction.output ?? "");
+  const match = rawOutput.match(/\{[\s\S]*\}/);
+  if (!match) throw new Error(`No JSON found in output: ${rawOutput.slice(0, 250)}`);
+  return JSON.parse(match[0]);
+}
+
+Deno.serve(async (req: Request) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+  try {
+    const token = Deno.env.get("REPLICATE_API_TOKEN2") || Deno.env.get("REPLICATE_API_TOKEN");
+    if (!token) {
+      return new Response(JSON.stringify({ error: "REPLICATE_API_TOKEN not set" }), {
+        status: 500,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+
+    const body = await req.json();
+    const { action = "start", mode = "extract_pfd", imageDataUrl, pfdText, steps, balloons, partName, predictionId } = body;
+    const model = safeModel(body.model);
+
+    if (action === "poll") {
+      const pollRes = await fetch(`https://api.replicate.com/v1/predictions/${predictionId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const prediction = await pollRes.json();
+      if (prediction.status === "succeeded") {
+        return new Response(
+          JSON.stringify({ status: "succeeded", data: parseOutput(prediction) }),
+          { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      if (prediction.status === "failed" || prediction.status === "canceled") {
+        return new Response(
+          JSON.stringify({ status: prediction.status, error: prediction.error || "Prediction failed" }),
+          { status: 502, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+        );
+      }
+      return new Response(
+        JSON.stringify({ status: prediction.status, predictionId: prediction.id }),
+        { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
+
+    let prompt = EXTRACT_PFD_PROMPT;
+    let img: string | undefined = imageDataUrl;
+
+    if (mode === "extract_pfd" && pfdText) {
+      prompt = `${EXTRACT_PFD_PROMPT}\n\nProcess Flow Text/CSV:\n${pfdText}`;
+      img = undefined;
+    } else if (mode === "map_balloons") {
+      prompt = buildMapBalloonsPrompt(partName || "", steps || [], balloons || [], Boolean(imageDataUrl));
+      img = imageDataUrl || undefined;
+    }
+
+    const prediction = await startPrediction(token, prompt, img, model);
+    return new Response(
+      JSON.stringify({ status: prediction.status, predictionId: prediction.id }),
+      { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  } catch (err) {
+    return new Response(
+      JSON.stringify({ error: err instanceof Error ? err.message : String(err) }),
+      { status: 500, headers: { ...corsHeaders, "Content-Type": "application/json" } }
+    );
+  }
+});

@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { sanitizeCustomerName } from './engineeringRules';
 import { logAiCall } from './adminTelemetry';
+import { getSelectedAiModel } from './aiModels';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
 const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
@@ -30,7 +31,7 @@ export async function callAutoBalloonFunction(payload: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${supabaseAnonKey}`,
     },
-    body: JSON.stringify({ ...payload, action: 'start' }),
+    body: JSON.stringify({ ...payload, model: getSelectedAiModel(), action: 'start' }),
   });
 
   const startJson = await startRes.json();
@@ -87,7 +88,7 @@ export async function extractCombinedDrawing(
 
     logAiCall({
       featureName: 'Auto-Balloon Drawing (Combined)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-auto-balloon',
       partNo: String(d.partNo || ''),
       partName: String(d.partName || ''),
@@ -128,7 +129,7 @@ export async function extractCombinedDrawing(
   } catch (err: any) {
     logAiCall({
       featureName: 'Auto-Balloon Drawing (Combined)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-auto-balloon',
       requestSummary: { mode: 'combined', imageBytes: fullImageDataUrl.length },
       status: 'failed',
@@ -164,7 +165,7 @@ export async function extractDimensionsFromTile(
 
     logAiCall({
       featureName: 'Auto-Balloon Drawing (Deep Tile)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-auto-balloon',
       requestSummary: { mode: 'tile', tileNote },
       responseSummary: { dimensionsCount: validDims.length, dimensions: validDims.slice(0, 20) },
@@ -176,7 +177,7 @@ export async function extractDimensionsFromTile(
   } catch (err: any) {
     logAiCall({
       featureName: 'Auto-Balloon Drawing (Deep Tile)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-auto-balloon',
       requestSummary: { mode: 'tile', tileNote },
       status: 'failed',
@@ -291,7 +292,7 @@ async function callProcessFlowEdge(payload: Record<string, any>): Promise<any> {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${supabaseAnonKey}`,
     },
-    body: JSON.stringify({ ...payload, action: 'start' }),
+    body: JSON.stringify({ ...payload, model: getSelectedAiModel(), action: 'start' }),
   });
   const startJson = await startRes.json();
   if (!startRes.ok) throw new Error(startJson?.error || `Process Flow AI error (${startRes.status})`);
@@ -340,7 +341,7 @@ export async function extractProcessFlowAI(opts: {
     }));
     logAiCall({
       featureName: 'Extract Process Flow (AI)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-process-flow',
       requestSummary: { mode: 'extract_pfd', hasImage: Boolean(opts.imageDataUrl), textLength: opts.pfdText?.length || 0 },
       responseSummary: { stepsCount: mapped.length, steps: mapped },
@@ -351,7 +352,7 @@ export async function extractProcessFlowAI(opts: {
   } catch (err: any) {
     logAiCall({
       featureName: 'Extract Process Flow (AI)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-process-flow',
       requestSummary: { mode: 'extract_pfd', hasImage: Boolean(opts.imageDataUrl) },
       status: 'failed',
@@ -399,7 +400,7 @@ export async function mapBalloonsToOpsAI(
     const mappings = Array.isArray(data?.mappings) ? data.mappings : [];
     logAiCall({
       featureName: 'Balloon-to-Operation Mapping (AI)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-process-flow',
       partName,
       requestSummary: { mode: 'map_balloons', stepsCount: steps.length, balloonsCount: numbered.length, hasImage: Boolean(balloonedImageDataUrl) },
@@ -411,7 +412,7 @@ export async function mapBalloonsToOpsAI(
   } catch (err: any) {
     logAiCall({
       featureName: 'Balloon-to-Operation Mapping (AI)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-process-flow',
       partName,
       requestSummary: { mode: 'map_balloons', stepsCount: steps.length, balloonsCount: numbered.length },
@@ -563,7 +564,7 @@ export async function generatePfmeaWithAI(opts: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${supabaseAnonKey}`,
       },
-      body: JSON.stringify({ ...opts, action: 'start' }),
+      body: JSON.stringify({ ...opts, model: getSelectedAiModel(), action: 'start' }),
     });
     const startJson = await startRes.json();
     if (!startRes.ok) throw new Error(startJson?.error || `PFMEA AI error (${startRes.status})`);
@@ -686,7 +687,7 @@ export async function generatePfmeaWithAI(opts: {
 
         logAiCall({
           featureName: 'Tailor PFMEA (AI)',
-          aiModel: 'google/gemini-3-pro',
+          aiModel: getSelectedAiModel(),
           endpoint: 'ppap-generate-docs',
           partName: opts.partName,
           requestSummary: {
@@ -707,7 +708,7 @@ export async function generatePfmeaWithAI(opts: {
   } catch (err: any) {
     logAiCall({
       featureName: 'Tailor PFMEA (AI)',
-      aiModel: 'google/gemini-3-pro',
+      aiModel: getSelectedAiModel(),
       endpoint: 'ppap-generate-docs',
       partName: opts.partName,
       requestSummary: {
