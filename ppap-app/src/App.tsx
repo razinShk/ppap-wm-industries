@@ -37,7 +37,9 @@ import {
   Image as ImageIcon,
   PlayCircle,
   Cpu,
+  Zap,
 } from 'lucide-react';
+import ExcelJS from 'exceljs';
 import type {
   BalloonItem,
   ControlPlanRow,
@@ -61,8 +63,10 @@ import { renderDrawingFile, buildHybridCrops, rotateRenderedDrawing } from './li
 import {
   extractCombinedDrawing,
   extractDimensionsFromTile,
+  extractProcessFlowAI,
   fetchPlantKnowledgeBase,
   generatePfmeaWithAI,
+  mapBalloonsToOpsAI,
   saveDrawingToSupabase,
   type BalloonOpMappingResult,
 } from './lib/supabase';
@@ -97,6 +101,7 @@ import { KnowledgeBasePanel } from './components/KnowledgeBasePanel';
 import { ComparePanel } from './components/ComparePanel';
 import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
+import { AutoPipelinePanel, type AutoPipelineSummary } from './components/AutoPipelinePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
 import {
   AI_MODEL_OPTIONS,
@@ -207,7 +212,7 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
+  const [activeTab, setActiveTab] = useState<'auto_ppap' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
   const { user: clerkUser } = useUser();
   const isAdmin = isAdminEmail(clerkUser?.primaryEmailAddress?.emailAddress);
   const tabStartRef = useRef<{ tab: string; enteredAt: number }>({
@@ -508,122 +513,133 @@ export default function App() {
     }
   }
 
+  async function executeAutoBalloonFor(
+    targetDrawing: RenderedDrawing,
+    baseHeader: DrawingHeader,
+    onStage?: (msg: string) => void
+  ): Promise<{ mergedHeader: DrawingHeader; nextBalloons: BalloonItem[]; placedCount: number }> {
+    onStage?.('Layer 1: Preparing high-res drawing image…');
+    const { fullOverviewDataUrl, tiles } = buildHybridCrops(targetDrawing.canvas);
+
+    onStage?.(`Layer 2: Analyzing drawing (1 API call via ${aiModelLabel(aiModel)})…`);
+    const combined = await extractCombinedDrawing(fullOverviewDataUrl);
+
+    const mergedHeader: DrawingHeader = {
+      ...baseHeader,
+      ...combined.header,
+    };
+    setHeader(mergedHeader);
+
+    let allDetections: RawVisionDimension[] = [...combined.dimensions];
+
+    if (analysisMode === 'deep') {
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        onStage?.(`Deep Scan: Analyzing quadrant ${i + 1}/${tiles.length} (${t.id})…`);
+        try {
+          const tileDims = await extractDimensionsFromTile(t.dataUrl, `Zoomed tile: ${t.label}`);
+          const mapped = tileDims.map((d) => {
+            const [ty1, tx1, ty2, tx2] = d.bbox;
+            const gx1 = t.x0 + (tx1 / 1000) * (t.x1 - t.x0);
+            const gy1 = t.y0 + (ty1 / 1000) * (t.y1 - t.y0);
+            const gx2 = t.x0 + (tx2 / 1000) * (t.x1 - t.x0);
+            const gy2 = t.y0 + (ty2 / 1000) * (t.y1 - t.y0);
+            return {
+              ...d,
+              bbox: [gy1, gx1, gy2, gx2] as [number, number, number, number],
+            };
+          });
+          allDetections = [...allDetections, ...mapped];
+        } catch (tileErr) {
+          console.warn(`Tile ${t.id} skipped:`, tileErr);
+        }
+      }
+    }
+
+    onStage?.('Layer 3: Deduplicating, Computing Tolerances & Solving Whitespace Balloons…');
+
+    const cleanDims = filterAndDeduplicateDimensions(allDetections);
+    const genTolDist = mergedHeader.generalTolDistance ?? null;
+    const genTolAng = mergedHeader.generalTolAngle ?? null;
+
+    const numberedItems: BalloonItem[] = cleanDims.map((d, idx) => {
+      const hasParensInRaw = /\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)?/.test((d.rawText || '').trim()) && /^\(/.test((d.rawText || '').trim());
+      const effectiveDim: RawVisionDimension = hasParensInRaw ? { ...d, isReference: true } : d;
+      const parsed = parseToleranceAndLimits(effectiveDim, genTolDist, genTolAng, applyGeneralTol);
+      const gage = recommendGageAndLC(
+        effectiveDim.featureType,
+        parsed.tolSpan,
+        parsed.parameter,
+        effectiveDim.rawText,
+        parsed.nomNum,
+        effectiveDim.threadType || '',
+        Boolean(effectiveDim.isReference)
+      );
+
+      const needsVerify = Boolean(d.needsVerification || parsed.flagGeneralTolMissing);
+      const verifyNote = parsed.flagGeneralTolMissing
+        ? 'General tolerance unreadable in title block — verify manually'
+        : d.verificationNote || '';
+
+      const gdtInfo =
+        d.featureType === 'gdt'
+          ? `GD&T: ${parsed.gdtType || parsed.parameter} | Tol: ${parsed.gdtTolerance || d.nominal}${parsed.gdtModifier ? ` (${parsed.gdtModifier})` : ''}${parsed.gdtDatum ? ` | Datum: ${parsed.gdtDatum}` : ''}`
+          : '';
+
+      return {
+        id: crypto.randomUUID(),
+        balloonNo: String(idx + 1),
+        sortOrder: idx + 1,
+        isVisual: false,
+        parameter: parsed.parameter,
+        specification: parsed.specification,
+        nominal: d.nominal || '',
+        tolerance: d.tolerance || '',
+        minVal: parsed.minVal,
+        maxVal: parsed.maxVal,
+        measuringMethod: gage.measuringMethod,
+        leastCount: gage.leastCount,
+        ctq: normalizeCtq(d.ctq),
+        featureType: d.featureType || 'other',
+        isReference: Boolean(effectiveDim.isReference),
+        isTyp: Boolean(d.isTyp),
+        needsVerification: needsVerify,
+        verificationNote: verifyNote,
+        rawText: d.rawText || '',
+        gdtType: parsed.gdtType,
+        gdtSymbol: parsed.gdtSymbol,
+        gdtTolerance: parsed.gdtTolerance,
+        gdtDatum: parsed.gdtDatum,
+        gdtModifier: parsed.gdtModifier,
+        acceptanceCriteria: parsed.acceptanceCriteria,
+        bbox: d.bbox,
+        obs: ['', '', '', '', ''],
+        remarks: [
+          effectiveDim.isReference ? 'As Forged (Ref)' : '',
+          needsVerify && verifyNote ? verifyNote : '',
+          gdtInfo,
+        ]
+          .filter(Boolean)
+          .join(' | '),
+      };
+    });
+
+    const placedItems = computeCollisionFreeBalloonPositions(targetDrawing.canvas, numberedItems);
+    const nextBalloons = [...createDefaultVisualRows(), ...placedItems];
+    return { mergedHeader, nextBalloons, placedCount: placedItems.length };
+  }
+
   async function runAutoBalloon() {
     if (!drawing) return;
     setErrorMsg(null);
     setBusyMsg('Layer 1: Preparing high-res drawing image…');
 
     try {
-      const { fullOverviewDataUrl, tiles } = buildHybridCrops(drawing.canvas);
-
-      // Step 1: Single combined Replicate call (Title Block + Full Sheet Dimensions)
-      setBusyMsg('Layer 2: Analyzing drawing (1 API call via Replicate Gemini 3 Pro)…');
-      const combined = await extractCombinedDrawing(fullOverviewDataUrl);
-
-      const mergedHeader: DrawingHeader = {
-        ...header,
-        ...combined.header,
-      };
-      setHeader(mergedHeader);
-
-      let allDetections: RawVisionDimension[] = [...combined.dimensions];
-
-      // Optional Step 2: Deep mode runs 2x2 tiles SEQUENTIALLY (1 by 1) so Replicate never throttles
-      if (analysisMode === 'deep') {
-        for (let i = 0; i < tiles.length; i++) {
-          const t = tiles[i];
-          setBusyMsg(`Deep Scan: Analyzing quadrant ${i + 1}/${tiles.length} (${t.id})…`);
-          try {
-            const tileDims = await extractDimensionsFromTile(t.dataUrl, `Zoomed tile: ${t.label}`);
-            const mapped = tileDims.map((d) => {
-              const [ty1, tx1, ty2, tx2] = d.bbox;
-              const gx1 = t.x0 + (tx1 / 1000) * (t.x1 - t.x0);
-              const gy1 = t.y0 + (ty1 / 1000) * (t.y1 - t.y0);
-              const gx2 = t.x0 + (tx2 / 1000) * (t.x1 - t.x0);
-              const gy2 = t.y0 + (ty2 / 1000) * (t.y1 - t.y0);
-              return {
-                ...d,
-                bbox: [gy1, gx1, gy2, gx2] as [number, number, number, number],
-              };
-            });
-            allDetections = [...allDetections, ...mapped];
-          } catch (tileErr) {
-            // Keep already-extracted dimensions instead of failing the entire run
-            console.warn(`Tile ${t.id} skipped:`, tileErr);
-          }
-        }
-      }
-
-      setBusyMsg('Layer 3: Deduplicating, Computing Tolerances & Solving Whitespace Balloons…');
-
-      const cleanDims = filterAndDeduplicateDimensions(allDetections);
-      const genTolDist = mergedHeader.generalTolDistance ?? null;
-      const genTolAng = mergedHeader.generalTolAngle ?? null;
-
-      const numberedItems: BalloonItem[] = cleanDims.map((d, idx) => {
-        const hasParensInRaw = /\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)?/.test((d.rawText || '').trim()) && /^\(/.test((d.rawText || '').trim());
-        const effectiveDim: RawVisionDimension = hasParensInRaw ? { ...d, isReference: true } : d;
-        const parsed = parseToleranceAndLimits(effectiveDim, genTolDist, genTolAng, applyGeneralTol);
-        const gage = recommendGageAndLC(
-          effectiveDim.featureType,
-          parsed.tolSpan,
-          parsed.parameter,
-          effectiveDim.rawText,
-          parsed.nomNum,
-          effectiveDim.threadType || '',
-          Boolean(effectiveDim.isReference)
-        );
-
-        const needsVerify = Boolean(d.needsVerification || parsed.flagGeneralTolMissing);
-        const verifyNote = parsed.flagGeneralTolMissing
-          ? 'General tolerance unreadable in title block — verify manually'
-          : d.verificationNote || '';
-
-        const gdtInfo =
-          d.featureType === 'gdt'
-            ? `GD&T: ${parsed.gdtType || parsed.parameter} | Tol: ${parsed.gdtTolerance || d.nominal}${parsed.gdtModifier ? ` (${parsed.gdtModifier})` : ''}${parsed.gdtDatum ? ` | Datum: ${parsed.gdtDatum}` : ''}`
-            : '';
-
-        return {
-          id: crypto.randomUUID(),
-          balloonNo: String(idx + 1),
-          sortOrder: idx + 1,
-          isVisual: false,
-          parameter: parsed.parameter,
-          specification: parsed.specification,
-          nominal: d.nominal || '',
-          tolerance: d.tolerance || '',
-          minVal: parsed.minVal,
-          maxVal: parsed.maxVal,
-          measuringMethod: gage.measuringMethod,
-          leastCount: gage.leastCount,
-          ctq: normalizeCtq(d.ctq),
-          featureType: d.featureType || 'other',
-          isReference: Boolean(effectiveDim.isReference),
-          isTyp: Boolean(d.isTyp),
-          needsVerification: needsVerify,
-          verificationNote: verifyNote,
-          rawText: d.rawText || '',
-          gdtType: parsed.gdtType,
-          gdtSymbol: parsed.gdtSymbol,
-          gdtTolerance: parsed.gdtTolerance,
-          gdtDatum: parsed.gdtDatum,
-          gdtModifier: parsed.gdtModifier,
-          acceptanceCriteria: parsed.acceptanceCriteria,
-          bbox: d.bbox,
-          obs: ['', '', '', '', ''],
-          remarks: [
-            effectiveDim.isReference ? 'As Forged (Ref)' : '',
-            needsVerify && verifyNote ? verifyNote : '',
-            gdtInfo,
-          ]
-            .filter(Boolean)
-            .join(' | '),
-        };
-      });
-
-      const placedItems = computeCollisionFreeBalloonPositions(drawing.canvas, numberedItems);
-      const nextBalloons = [...createDefaultVisualRows(), ...placedItems];
+      const { mergedHeader, nextBalloons, placedCount } = await executeAutoBalloonFor(
+        drawing,
+        header,
+        (msg) => setBusyMsg(msg)
+      );
       setBalloons(nextBalloons);
       // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
       setPfmeaRows([]);
@@ -633,7 +649,7 @@ export default function App() {
           : []
       );
       setDemoEvents((ev) => ({ ...ev, autoBalloonRunCount: ev.autoBalloonRunCount + 1 }));
-      showToast(`Auto-ballooned ${placedItems.length} dimensions!`);
+      showToast(`Auto-ballooned ${placedCount} dimensions!`);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Auto-ballooning failed');
     } finally {
@@ -895,12 +911,17 @@ export default function App() {
     }
   }
 
-  function handleBulkAssignOps(mappings: BalloonOpMappingResult[]) {
+  function applyBalloonOpMappings(
+    currentBalloons: BalloonItem[],
+    currentSteps: ProcessFlowStep[],
+    mappings: BalloonOpMappingResult[],
+    currentHeader: DrawingHeader
+  ): BalloonItem[] {
     const mapByNo = new Map(
       mappings.map((m) => [String(m.balloonNo).trim().replace(/^#/, ''), m])
     );
-    const validStepMap = new Map(processSteps.map((s) => [String(s.step), s]));
-    const anchors = deterministicPfdAnchors(processSteps, balloons);
+    const validStepMap = new Map(currentSteps.map((s) => [String(s.step), s]));
+    const anchors = deterministicPfdAnchors(currentSteps, currentBalloons);
     const validTypes = new Set([
       'inner_diameter',
       'outer_diameter',
@@ -918,7 +939,7 @@ export default function App() {
       'other',
     ]);
 
-    const nextBalloons = balloons.map((b) => {
+    return currentBalloons.map((b) => {
       if (b.isVisual) return b;
       const m = mapByNo.get(String(b.balloonNo).trim());
       const anchored = anchors.get(String(b.balloonNo).trim());
@@ -933,7 +954,6 @@ export default function App() {
 
       let nextFeatureType = b.featureType;
       if (m?.refinedFeatureType && validTypes.has(m.refinedFeatureType)) {
-        // Prevent No-Ø linear dims from ever being turned into diameters
         const hasDiaSym = /[ØøΦφ]|\b(dia|hole|bore)\b/i.test(`${b.rawText || ''} ${b.specification}`);
         if (
           (m.refinedFeatureType !== 'inner_diameter' && m.refinedFeatureType !== 'outer_diameter') ||
@@ -945,15 +965,12 @@ export default function App() {
 
       const nextParam = m?.refinedParameter?.trim() || b.parameter;
       const isAsForged = typeof m?.isAsForged === 'boolean' ? m.isAsForged : b.isReference;
-      // ISO 129-1: Any dimension printed in parentheses "(...)" on the customer drawing (e.g. "(Ø 186)", "(260)")
-      // must NOT have tight ±0.25 Min/Max limits invented on Dimensional Result, even when machined in Op 20/30.
       const trimmedRaw = (b.rawText || '').trim();
       const hasParensInRaw =
         /^\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)?$/.test(trimmedRaw) ||
         /\(\s*[ØøΦφR]?\s*\d+(?:[.,]\d+)?\s*\)/.test(trimmedRaw);
       const nextIsRef = isAsForged || hasParensInRaw;
 
-      // Dynamically sync general-tolerance specification & Min/Max whenever Vision updates isReference / featureType
       let nextSpec = b.specification;
       let nextMin = b.minVal;
       let nextMax = b.maxVal;
@@ -974,8 +991,8 @@ export default function App() {
             isTyp: b.isTyp,
             bbox: b.bbox || [0, 0, 0, 0],
           },
-          header.generalTolDistance ?? null,
-          header.generalTolAngle ?? null,
+          currentHeader.generalTolDistance ?? null,
+          currentHeader.generalTolAngle ?? null,
           applyGeneralTol
         );
         nextSpec = reparsed.specification;
@@ -983,7 +1000,6 @@ export default function App() {
         nextMax = reparsed.maxVal;
       }
 
-      // Re-evaluate Measuring Method & LC whenever Vision upgraded featureType, parameter, or as-forged status
       let nextMethod = b.measuringMethod;
       let nextLc = b.leastCount;
       if (
@@ -1035,7 +1051,10 @@ export default function App() {
         remarks: nextRemarks,
       };
     });
+  }
 
+  function handleBulkAssignOps(mappings: BalloonOpMappingResult[]) {
+    const nextBalloons = applyBalloonOpMappings(balloons, processSteps, mappings, header);
     setBalloons(nextBalloons);
     setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
     if (processSteps.length > 0) {
@@ -1276,6 +1295,156 @@ export default function App() {
     showToast('Synced PFMEA, Control Plan, Packaging, SPC & MSA from current Drawing + PFD!');
   }
 
+  async function runFullAutoPipeline(
+    drawingFile: File,
+    pfdFile: File,
+    onProgress: (stageIdx: number, detail: string) => void
+  ): Promise<AutoPipelineSummary> {
+    setErrorMsg(null);
+    setSelectedLocalFile('');
+    setSavedId(null);
+    setSelectedId(null);
+
+    // Stage 0: Render Drawing & Run Auto-Balloon AI
+    onProgress(0, `Rendering ${drawingFile.name} at high DPI…`);
+    const rendered = await renderDrawingFile(drawingFile, drawingFile.name);
+    setDrawing(rendered);
+    savePersistedDrawing('active', rendered);
+
+    const baseHeader: DrawingHeader = { ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() };
+    setHeader(baseHeader);
+    setBalloons(createDefaultVisualRows());
+    setProcessSteps([]);
+    setPfmeaRows([]);
+    setControlPlanRows([]);
+
+    const { mergedHeader, nextBalloons, placedCount } = await executeAutoBalloonFor(
+      rendered,
+      baseHeader,
+      (msg) => onProgress(0, msg)
+    );
+    setBalloons(nextBalloons);
+    setDemoEvents((ev) => ({
+      ...ev,
+      drawingLoadCount: ev.drawingLoadCount + 1,
+      autoBalloonRunCount: ev.autoBalloonRunCount + 1,
+    }));
+
+    // Stage 1: Extract Process Flow Diagram (PFD)
+    onProgress(1, `Reading ${pfdFile.name}…`);
+    const lowerPfd = pfdFile.name.toLowerCase();
+    let extractedSteps: ProcessFlowStep[] = [];
+    if (lowerPfd.endsWith('.xlsx')) {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(await pfdFile.arrayBuffer());
+      const ws =
+        wb.worksheets.find((s) => s.name.toLowerCase().includes('process')) || wb.worksheets[0];
+      const lines: string[] = [];
+      ws.eachRow((row) => {
+        const vals = (row.values as any[])
+          .slice(1)
+          .map((v) => (v && typeof v === 'object' && 'text' in v ? v.text : String(v ?? '')).trim())
+          .filter(Boolean);
+        if (vals.length) lines.push(vals.join(' | '));
+      });
+      onProgress(1, `Extracting Process Flow steps via ${aiModelLabel(aiModel)}…`);
+      extractedSteps = await extractProcessFlowAI({ pfdText: lines.join('\n') });
+    } else if (lowerPfd.endsWith('.csv') || lowerPfd.endsWith('.txt')) {
+      const text = await pfdFile.text();
+      onProgress(1, `Extracting Process Flow steps via ${aiModelLabel(aiModel)}…`);
+      extractedSteps = await extractProcessFlowAI({ pfdText: text });
+    } else {
+      const renderedPfd = await renderDrawingFile(pfdFile, pfdFile.name);
+      onProgress(1, `Extracting Process Flow from image via ${aiModelLabel(aiModel)}…`);
+      extractedSteps = await extractProcessFlowAI({ imageDataUrl: renderedPfd.dataUrl });
+    }
+
+    if (extractedSteps.length === 0) {
+      throw new Error(`No process flow steps were detected in ${pfdFile.name}.`);
+    }
+    setProcessSteps(extractedSteps);
+
+    // Stage 2: Auto-Map Balloons to PFD Operations
+    const numberedBalloons = nextBalloons.filter((b) => !b.isVisual);
+    onProgress(
+      2,
+      `Mapping ${numberedBalloons.length} balloons across ${extractedSteps.length} operations…`
+    );
+    const balloonedImgUrl = renderBalloonedCanvasToDataUrl(rendered.canvas, nextBalloons);
+    const mappings = await mapBalloonsToOpsAI(
+      mergedHeader.partName,
+      extractedSteps,
+      numberedBalloons,
+      balloonedImgUrl
+    );
+    const mappedBalloons = applyBalloonOpMappings(
+      nextBalloons,
+      extractedSteps,
+      mappings,
+      mergedHeader
+    );
+    setBalloons(mappedBalloons);
+    setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
+
+    // Stage 3: Build Control Plan & Generate AI PFMEA (fallback to KB PFMEA if AI returns empty/fails)
+    onProgress(3, 'Generating Control Plan & AI PFMEA…');
+    const nextCp = generateControlPlanFromKnowledgeBase(
+      extractedSteps,
+      mappedBalloons,
+      toolingLibrary,
+      mergedHeader
+    );
+    setControlPlanRows(nextCp);
+
+    let nextPfmea: PfmeaRow[] = [];
+    try {
+      nextPfmea = await generatePfmeaWithAI({
+        partName: mergedHeader.partName,
+        material: mergedHeader.material,
+        steps: extractedSteps,
+        balloons: mappedBalloons.filter((b) => !b.isVisual),
+        fmeaLibrary,
+      });
+    } catch (pfmeaErr) {
+      console.warn('AI PFMEA failed, falling back to Knowledge Base PFMEA:', pfmeaErr);
+    }
+    if (nextPfmea.length === 0) {
+      nextPfmea = generatePfmeaFromKnowledgeBase(extractedSteps, mappedBalloons, fmeaLibrary);
+    }
+    setPfmeaRows(nextPfmea);
+
+    // Stage 4: Assemble Complete PPAP Package (Packaging, Index, SPC, MSA, PSW)
+    onProgress(4, 'Assembling Complete PPAP (PSW, Index, Packaging, SPC & MSA)…');
+    setPackaging(createDefaultPackaging(mergedHeader, mappedBalloons));
+    setIndexItems((prev) => {
+      const bySr = new Map(prev.map((i) => [i.srNo, i.applicable]));
+      return createDefaultIndexItems().map((def) => ({
+        ...def,
+        applicable: bySr.get(def.srNo) ?? def.applicable,
+      }));
+    });
+    setSpc(createDefaultSpcConfig(mappedBalloons));
+    setMsaStudies(
+      createDefaultMsaConfigs(mappedBalloons, instruments, plantSettings, mergedHeader.generalTolDistance)
+    );
+    setPsw(createDefaultPsw(mergedHeader));
+
+    const mappedCount = mappedBalloons.filter((b) => !b.isVisual && Boolean(b.operationNo)).length;
+    showToast(
+      `Auto PPAP complete: ${placedCount} balloons, ${extractedSteps.length} ops, ${nextCp.length} CP rows, ${nextPfmea.length} PFMEA rows!`
+    );
+
+    return {
+      partNo: mergedHeader.partNo,
+      partName: mergedHeader.partName,
+      balloonCount: placedCount,
+      opCount: extractedSteps.length,
+      mappedCount,
+      cpCount: nextCp.length,
+      pfmeaCount: nextPfmea.length,
+    };
+  }
+
   async function handleExportExcel(forceComplete = false) {
     const pngUrl = drawing ? renderBalloonedCanvasToDataUrl(drawing.canvas, balloons) : null;
     const validOps = new Set(processSteps.map((s) => String(s.step)));
@@ -1330,7 +1499,7 @@ export default function App() {
   const numberedBalloonCount = balloons.filter((b) => !b.isVisual).length;
 
   const sidebarItems: Array<{
-    id: 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+    id: 'auto_ppap' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
     stepNum?: string;
     label: string;
     shortLabel: string;
@@ -1338,6 +1507,14 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     accent?: 'blue' | 'emerald' | 'slate';
   }> = [
+    {
+      id: 'auto_ppap',
+      label: 'Auto PPAP (1-Step)',
+      shortLabel: 'Auto PPAP',
+      badge: 'AUTO',
+      icon: Zap,
+      accent: 'emerald',
+    },
     {
       id: 'drawing',
       stepNum: '1',
@@ -2001,6 +2178,29 @@ export default function App() {
         </div>
 
         {/* Main Workspace */}
+      {activeTab === 'auto_ppap' && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <AutoPipelinePanel
+            activeModelLabel={aiModelLabel(aiModel)}
+            analysisMode={analysisMode}
+            onChangeAnalysisMode={setAnalysisMode}
+            onRunPipeline={runFullAutoPipeline}
+            onExportCompletePpap={() => handleExportExcel(true)}
+            onNavigateTab={(tab) => setActiveTab(tab)}
+            currentSummary={{
+              hasDrawing: Boolean(drawing),
+              partNo: header.partNo,
+              partName: header.partName,
+              balloonCount: numberedBalloonCount,
+              opCount: processSteps.length,
+              mappedCount: balloons.filter((b) => !b.isVisual && Boolean(b.operationNo)).length,
+              cpCount: controlPlanRows.length,
+              pfmeaCount: pfmeaRows.length,
+            }}
+          />
+        </main>
+      )}
+
       {activeTab === 'drawing' && (
         <main
           data-tour="drawing-workspace"
@@ -2241,7 +2441,7 @@ export default function App() {
               aria-expanded={mobileMoreOpen}
               aria-label="More navigation steps and account"
               className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
-                mobileMoreOpen || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
+                mobileMoreOpen || activeTab === 'auto_ppap' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
                   ? 'bg-white text-blue-600 shadow-xs'
                   : 'text-slate-400 hover:bg-white/10 hover:text-white'
               }`}
@@ -2277,6 +2477,27 @@ export default function App() {
             </div>
 
             <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('auto_ppap');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'auto_ppap'
+                    ? 'bg-emerald-50 text-emerald-700'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Zap className="h-4 w-4" />
+                  Auto PPAP (1-Step Dual Upload)
+                </span>
+                <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                  AUTO
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
