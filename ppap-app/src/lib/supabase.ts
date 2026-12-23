@@ -426,9 +426,15 @@ export async function mapBalloonsToOpsAI(
 
 export const WM_COMPANY_KEY = 'wm_industries';
 
+const WM_INDUSTRIES_EMAILS = new Set([
+  'razinshk3133@gmail.com',
+  'razinshaikh3133@gmail.com',
+  'majid@wmindustriesindia.co.in',
+]);
+
 export function resolveCompanyKeyForEmail(email?: string | null): string {
   const norm = (email || '').trim().toLowerCase();
-  if (!norm || norm === 'razinshk3133@gmail.com' || norm === 'razinshaikh3133@gmail.com') {
+  if (!norm || WM_INDUSTRIES_EMAILS.has(norm)) {
     return WM_COMPANY_KEY;
   }
   return `user:${norm}`;
