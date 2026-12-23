@@ -231,6 +231,86 @@ export default function App() {
     }
   });
   const [demoStep, setDemoStep] = useState(0);
+  const undoStackRef = useRef<BalloonItem[][]>([]);
+  const redoStackRef = useRef<BalloonItem[][]>([]);
+  const dragSnapshotRef = useRef<BalloonItem[] | null>(null);
+  const [, setHistoryTick] = useState(0);
+
+  function clearBalloonHistory() {
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    dragSnapshotRef.current = null;
+    setHistoryTick((t) => t + 1);
+  }
+
+  function commitBalloons(nextBalloons: BalloonItem[], syncCp = false) {
+    undoStackRef.current = [...undoStackRef.current.slice(-49), balloons];
+    redoStackRef.current = [];
+    setHistoryTick((t) => t + 1);
+    setBalloons(nextBalloons);
+    if (syncCp && processSteps.length > 0 && controlPlanRows.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
+  }
+
+  function handleUndo() {
+    const stack = undoStackRef.current;
+    if (stack.length === 0) return;
+    const prevBalloons = stack[stack.length - 1];
+    undoStackRef.current = stack.slice(0, -1);
+    redoStackRef.current = [...redoStackRef.current.slice(-49), balloons];
+    setHistoryTick((t) => t + 1);
+    setBalloons(prevBalloons);
+    if (selectedId && !prevBalloons.some((b) => b.id === selectedId)) {
+      setSelectedId(null);
+    }
+    if (processSteps.length > 0 && controlPlanRows.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, prevBalloons, toolingLibrary, header)
+      );
+    }
+    showToast('Undid balloon change');
+  }
+
+  function handleRedo() {
+    const stack = redoStackRef.current;
+    if (stack.length === 0) return;
+    const nextBalloons = stack[stack.length - 1];
+    redoStackRef.current = stack.slice(0, -1);
+    undoStackRef.current = [...undoStackRef.current.slice(-49), balloons];
+    setHistoryTick((t) => t + 1);
+    setBalloons(nextBalloons);
+    if (selectedId && !nextBalloons.some((b) => b.id === selectedId)) {
+      setSelectedId(null);
+    }
+    if (processSteps.length > 0 && controlPlanRows.length > 0) {
+      setControlPlanRows(
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+      );
+    }
+    showToast('Redid balloon change');
+  }
+
+  function handleMoveStart() {
+    dragSnapshotRef.current = balloons;
+  }
+
+  function handleMoveEnd() {
+    const snap = dragSnapshotRef.current;
+    dragSnapshotRef.current = null;
+    if (!snap) return;
+    const changed = snap.some((b, i) => {
+      const cur = balloons[i];
+      return !cur || cur.id !== b.id || cur.balloonX !== b.balloonX || cur.balloonY !== b.balloonY;
+    });
+    if (changed) {
+      undoStackRef.current = [...undoStackRef.current.slice(-49), snap];
+      redoStackRef.current = [];
+      setHistoryTick((t) => t + 1);
+    }
+  }
   const [demoEvents, setDemoEvents] = useState({
     drawingLoadCount: 0,
     autoBalloonRunCount: 0,
@@ -457,6 +537,7 @@ export default function App() {
       savePersistedDrawing('active', rendered);
       setDemoEvents((ev) => ({ ...ev, drawingLoadCount: ev.drawingLoadCount + 1 }));
       setSavedId(null);
+      clearBalloonHistory();
       setBalloons(createDefaultVisualRows());
       setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
       // Clear downstream part-specific tables so stale rows from a previous part never leak
@@ -624,7 +705,7 @@ export default function App() {
         header,
         (msg) => setBusyMsg(msg)
       );
-      setBalloons(nextBalloons);
+      commitBalloons(nextBalloons);
       // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
       setPfmeaRows([]);
       setControlPlanRows(
@@ -656,7 +737,6 @@ export default function App() {
 
   function handleUpdateBalloon(id: string, patch: Partial<BalloonItem>) {
     const nextBalloons = balloons.map((b) => (b.id === id ? { ...b, ...patch } : b));
-    setBalloons(nextBalloons);
     const affectsCp =
       'parameter' in patch ||
       'specification' in patch ||
@@ -665,11 +745,7 @@ export default function App() {
       'operationNo' in patch ||
       'isReference' in patch ||
       'featureType' in patch;
-    if (affectsCp && processSteps.length > 0 && controlPlanRows.length > 0) {
-      setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
-      );
-    }
+    commitBalloons(nextBalloons, affectsCp);
   }
 
   function handleMoveBalloon(id: string, xNorm: number, yNorm: number) {
@@ -680,20 +756,14 @@ export default function App() {
 
   function handleDeleteBalloon(id: string) {
     const nextBalloons = renumberBalloons(balloons.filter((b) => b.id !== id));
-    setBalloons(nextBalloons);
+    commitBalloons(nextBalloons, true);
     if (selectedId === id) setSelectedId(null);
-    if (processSteps.length > 0 && controlPlanRows.length > 0) {
-      setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
-      );
-    }
   }
 
-  // Delete selected balloon when user presses Delete / Backspace on keyboard
+  // Drawing workspace keyboard shortcuts: Undo/Redo, Save, Delete, Arrow nudge, Prev/Next balloon
   useEffect(() => {
-    if (activeTab !== 'drawing' || !selectedId) return;
+    if (activeTab !== 'drawing') return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const target = e.target as HTMLElement | null;
       if (
         target &&
@@ -704,11 +774,70 @@ export default function App() {
       ) {
         return;
       }
-      const targetBalloon = balloons.find((b) => b.id === selectedId);
-      if (!targetBalloon) return;
-      e.preventDefault();
-      handleDeleteBalloon(selectedId);
-      showToast(`Deleted Balloon #${targetBalloon.balloonNo}`);
+
+      const mod = e.metaKey || e.ctrlKey;
+      const lower = e.key.toLowerCase();
+
+      if (mod && lower === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((mod && lower === 'z' && e.shiftKey) || (mod && lower === 'y')) {
+        e.preventDefault();
+        handleRedo();
+        return;
+      }
+      if (mod && lower === 's') {
+        e.preventDefault();
+        void handleSaveToSupabase();
+        return;
+      }
+
+      if (mod || e.altKey) return;
+
+      if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId) {
+        const targetBalloon = balloons.find((b) => b.id === selectedId);
+        if (!targetBalloon) return;
+        e.preventDefault();
+        handleDeleteBalloon(selectedId);
+        showToast(`Deleted Balloon #${targetBalloon.balloonNo}`);
+        return;
+      }
+
+      if (e.key === '[' || e.key === ']') {
+        const numbered = balloons.filter((b) => !b.isVisual);
+        if (numbered.length === 0) return;
+        e.preventDefault();
+        const idx = numbered.findIndex((b) => b.id === selectedId);
+        const nextIdx =
+          e.key === ']'
+            ? idx < 0
+              ? 0
+              : (idx + 1) % numbered.length
+            : idx <= 0
+              ? numbered.length - 1
+              : idx - 1;
+        setSelectedId(numbered[nextIdx].id);
+        return;
+      }
+
+      if (
+        selectedId &&
+        ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)
+      ) {
+        const sel = balloons.find((b) => b.id === selectedId);
+        if (!sel || sel.isVisual || sel.balloonX == null || sel.balloonY == null) return;
+        e.preventDefault();
+        const step = e.shiftKey ? 8 : 2;
+        const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+        const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+        const nx = Math.max(10, Math.min(990, +(sel.balloonX + dx).toFixed(1)));
+        const ny = Math.max(10, Math.min(990, +(sel.balloonY + dy).toFixed(1)));
+        commitBalloons(
+          balloons.map((b) => (b.id === selectedId ? { ...b, balloonX: nx, balloonY: ny } : b))
+        );
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -737,7 +866,7 @@ export default function App() {
       obs: ['', '', '', '', ''],
       remarks: '',
     };
-    setBalloons((prev) => renumberBalloons([...prev, newItem]));
+    commitBalloons(renumberBalloons([...balloons, newItem]));
     setSelectedId(newItem.id);
   }
 
@@ -841,11 +970,11 @@ export default function App() {
       obs: ['', '', '', '', ''],
       remarks: '',
     };
-    setBalloons((prev) => {
-      const visuals = prev.filter((b) => b.isVisual);
-      const dims = prev.filter((b) => !b.isVisual);
-      return renumberBalloons(isVisual ? [...visuals, newItem, ...dims] : [...visuals, ...dims, newItem]);
-    });
+    const visuals = balloons.filter((b) => b.isVisual);
+    const dims = balloons.filter((b) => !b.isVisual);
+    commitBalloons(
+      renumberBalloons(isVisual ? [...visuals, newItem, ...dims] : [...visuals, ...dims, newItem])
+    );
     setSelectedId(newItem.id);
   }
 
@@ -1100,6 +1229,7 @@ export default function App() {
     deletePersistedDrawing('active');
     setSelectedLocalFile('');
     setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
+    clearBalloonHistory();
     setBalloons(createDefaultVisualRows());
     setProcessSteps([]);
     setPfmeaRows([]);
@@ -1127,6 +1257,7 @@ export default function App() {
     setDrawing(null);
     setSelectedLocalFile(item.selectedLocalFile || '');
     setHeader(item.header || { ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
+    clearBalloonHistory();
     setBalloons(item.balloons?.length ? item.balloons : createDefaultVisualRows());
     setProcessSteps(item.processSteps || []);
     setPfmeaRows(item.pfmeaRows || []);
@@ -1297,6 +1428,7 @@ export default function App() {
 
     const baseHeader: DrawingHeader = { ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() };
     setHeader(baseHeader);
+    clearBalloonHistory();
     setBalloons(createDefaultVisualRows());
     setProcessSteps([]);
     setPfmeaRows([]);
@@ -2179,8 +2311,14 @@ export default function App() {
               selectedId={selectedId}
               onSelect={setSelectedId}
               onMoveBalloon={handleMoveBalloon}
+              onMoveStart={handleMoveStart}
+              onMoveEnd={handleMoveEnd}
               onAddBalloonAt={handleAddBalloonAt}
               onRotateDrawing={handleRotateDrawing}
+              canUndo={undoStackRef.current.length > 0}
+              canRedo={redoStackRef.current.length > 0}
+              onUndo={handleUndo}
+              onRedo={handleRedo}
             />
           </section>
           <section

@@ -12,6 +12,10 @@ import {
   ChevronDown,
   ChevronUp,
   SlidersHorizontal,
+  Undo2,
+  Redo2,
+  Keyboard,
+  X,
 } from 'lucide-react';
 import type { BalloonItem, RenderedDrawing } from '../types';
 import { nearestEdgePoint } from '../lib/balloonPlacer';
@@ -22,8 +26,14 @@ interface Props {
   selectedId: string | null;
   onSelect: (id: string | null) => void;
   onMoveBalloon: (id: string, xNorm: number, yNorm: number) => void;
+  onMoveStart?: () => void;
+  onMoveEnd?: () => void;
   onAddBalloonAt: (xNorm: number, yNorm: number) => void;
   onRotateDrawing: (angleDeg: 90 | -90 | 180) => void;
+  canUndo?: boolean;
+  canRedo?: boolean;
+  onUndo?: () => void;
+  onRedo?: () => void;
 }
 
 export const BalloonCanvas: React.FC<Props> = ({
@@ -32,8 +42,14 @@ export const BalloonCanvas: React.FC<Props> = ({
   selectedId,
   onSelect,
   onMoveBalloon,
+  onMoveStart,
+  onMoveEnd,
   onAddBalloonAt,
   onRotateDrawing,
+  canUndo = false,
+  canRedo = false,
+  onUndo,
+  onRedo,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [addMode, setAddMode] = useState(false);
@@ -41,18 +57,66 @@ export const BalloonCanvas: React.FC<Props> = ({
     typeof window !== 'undefined' ? window.innerWidth >= 640 : true
   );
   const [showBoxes, setShowBoxes] = useState(false);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [isFullScreen, setIsFullScreen] = useState(false);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
   useEffect(() => {
-    if (!isFullScreen) return;
+    if (!drawing) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsFullScreen(false);
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+      if (e.key === 'Escape') {
+        if (showShortcuts) {
+          setShowShortcuts(false);
+        } else if (addMode) {
+          setAddMode(false);
+        } else if (isFullScreen) {
+          setIsFullScreen(false);
+        } else if (selectedId) {
+          onSelect(null);
+        }
+        return;
+      }
+
+      const lower = e.key.toLowerCase();
+      if (lower === 'a') {
+        e.preventDefault();
+        setAddMode((v) => !v);
+      } else if (lower === 'f') {
+        e.preventDefault();
+        setIsFullScreen((fs) => !fs);
+      } else if (lower === 'b') {
+        e.preventDefault();
+        setShowBoxes((v) => !v);
+      } else if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        setZoom((z) => Math.min(3, +(z + 0.25).toFixed(2)));
+      } else if (e.key === '-' || e.key === '_') {
+        e.preventDefault();
+        setZoom((z) => Math.max(0.6, +(z - 0.25).toFixed(2)));
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setZoom(1);
+      } else if (e.key === '?') {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullScreen]);
+  }, [drawing, isFullScreen, addMode, showShortcuts, selectedId, onSelect]);
 
   const numbered = balloons.filter((b) => !b.isVisual && b.balloonX != null && b.balloonY != null);
 
@@ -73,7 +137,10 @@ export const BalloonCanvas: React.FC<Props> = ({
   }
 
   function handlePointerUp() {
-    setDraggingId(null);
+    if (draggingId) {
+      setDraggingId(null);
+      onMoveEnd?.();
+    }
   }
 
   function handleSvgClick(e: React.MouseEvent<SVGSVGElement>) {
@@ -193,6 +260,30 @@ export const BalloonCanvas: React.FC<Props> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
+              {onUndo && (
+                <button
+                  type="button"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  title="Undo (Ctrl+Z / ⌘Z)"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                  Undo
+                </button>
+              )}
+              {onRedo && (
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+                  title="Redo (Ctrl+Y / Ctrl+Shift+Z / ⌘⇧Z)"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                  Redo
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowBoxes((v) => !v)}
@@ -201,9 +292,10 @@ export const BalloonCanvas: React.FC<Props> = ({
                     ? 'border-amber-300 bg-amber-50 text-amber-800'
                     : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
+                title="Toggle detection boxes (B)"
               >
                 {showBoxes ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-                AI Boxes
+                Boxes
               </button>
               <button
                 type="button"
@@ -213,9 +305,22 @@ export const BalloonCanvas: React.FC<Props> = ({
                     ? 'bg-blue-600 text-white shadow-xs'
                     : 'border border-blue-200 bg-blue-50 text-blue-700 hover:bg-blue-100'
                 }`}
+                title="Toggle Add Balloon mode (A)"
               >
                 <PlusCircle className="h-3.5 w-3.5" />
                 {addMode ? 'Tap Drawing to Place…' : 'Add Balloon'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowShortcuts((v) => !v)}
+                className={`inline-flex items-center justify-center rounded-md border p-1 transition-colors ${
+                  showShortcuts
+                    ? 'border-blue-300 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-800'
+                }`}
+                title="Keyboard shortcuts (?)"
+              >
+                <Keyboard className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
@@ -241,6 +346,28 @@ export const BalloonCanvas: React.FC<Props> = ({
               <ChevronDown className="h-3.5 w-3.5 text-slate-500" />
             </button>
             <div className="flex items-center gap-1.5">
+              {onUndo && (
+                <button
+                  type="button"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-700 disabled:opacity-40"
+                  title="Undo (Ctrl+Z / ⌘Z)"
+                >
+                  <Undo2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {onRedo && (
+                <button
+                  type="button"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  className="inline-flex items-center justify-center rounded-md border border-slate-200 bg-white p-1 text-slate-700 disabled:opacity-40"
+                  title="Redo (Ctrl+Y / ⌘⇧Z)"
+                >
+                  <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setIsFullScreen((fs) => !fs)}
@@ -371,6 +498,7 @@ export const BalloonCanvas: React.FC<Props> = ({
                       e.stopPropagation();
                       (e.target as Element).setPointerCapture?.(e.pointerId);
                       onSelect(item.id);
+                      onMoveStart?.();
                       setDraggingId(item.id);
                     }}
                     onClick={(e) => {
@@ -405,6 +533,53 @@ export const BalloonCanvas: React.FC<Props> = ({
             })}
           </svg>
         </div>
+
+        {/* Keyboard Shortcuts Reference Overlay */}
+        {showShortcuts && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4" onClick={() => setShowShortcuts(false)}>
+            <div
+              className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Keyboard className="h-4 w-4 text-blue-600" />
+                  <h3 className="text-sm font-bold text-slate-900">Drawing &amp; Balloon Shortcuts</h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowShortcuts(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="space-y-2 text-xs">
+                {[
+                  ['Undo balloon change', 'Ctrl + Z / ⌘ + Z'],
+                  ['Redo balloon change', 'Ctrl + Y / Ctrl+⇧+Z / ⌘+⇧+Z'],
+                  ['Delete selected balloon', 'Delete / Backspace'],
+                  ['Nudge selected balloon', 'Arrow Keys (Shift = faster)'],
+                  ['Previous / Next balloon', '[  /  ]'],
+                  ['Toggle Add Balloon mode', 'A'],
+                  ['Zoom In / Out / Reset', '+  /  -  /  0'],
+                  ['Toggle Full Screen', 'F'],
+                  ['Toggle Detection Boxes', 'B'],
+                  ['Save work', 'Ctrl + S / ⌘ + S'],
+                  ['Cancel / Deselect / Exit Full Screen', 'Esc'],
+                  ['Toggle this shortcuts list', '?'],
+                ].map(([label, keys]) => (
+                  <div key={label} className="flex items-center justify-between border-b border-slate-100 pb-1.5 last:border-none last:pb-0">
+                    <span className="text-slate-700">{label}</span>
+                    <kbd className="rounded bg-slate-100 px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+                      {keys}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
