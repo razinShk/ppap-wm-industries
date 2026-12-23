@@ -39,6 +39,8 @@ interface Props {
   pageCount?: number;
   activePageIndex?: number;
   onSelectPage?: (idx: number) => void;
+  balloonScale?: number;
+  onChangeBalloonScale?: (scale: number) => void;
 }
 
 export const BalloonCanvas: React.FC<Props> = ({
@@ -59,6 +61,8 @@ export const BalloonCanvas: React.FC<Props> = ({
   pageCount = 1,
   activePageIndex = 0,
   onSelectPage,
+  balloonScale = 1,
+  onChangeBalloonScale,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [addMode, setAddMode] = useState(false);
@@ -178,7 +182,9 @@ export const BalloonCanvas: React.FC<Props> = ({
   const aspect = drawing.height / drawing.width;
   const viewH = Math.round(1000 * aspect);
   const toSvgY = (normY: number) => (normY / 1000) * viewH;
-  const radius = Math.max(12, Math.min(18, viewH * 0.019));
+  const clampedScale = Math.max(0.4, Math.min(1.5, balloonScale));
+  const baseRadius = Math.max(12, Math.min(18, viewH * 0.019));
+  const radius = Math.max(5, +(baseRadius * clampedScale).toFixed(2));
 
   return (
     <div
@@ -268,6 +274,44 @@ export const BalloonCanvas: React.FC<Props> = ({
               >
                 180°
               </button>
+
+              {onChangeBalloonScale && (
+                <>
+                  <div className="mx-1 hidden h-4 w-px bg-slate-200 sm:block" />
+                  <div
+                    className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50"
+                    title="Adjust balloon circle & number size (40%–150%)"
+                  >
+                    <span className="px-1.5 text-[11px] font-semibold text-slate-500">Size</span>
+                    <button
+                      type="button"
+                      disabled={clampedScale <= 0.4}
+                      onClick={() => onChangeBalloonScale(Math.max(0.4, +(clampedScale - 0.1).toFixed(2)))}
+                      className="border-l border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      title="Decrease balloon size"
+                    >
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onChangeBalloonScale(1)}
+                      className="min-w-10 border-l border-slate-200 bg-white px-1.5 py-1 text-center text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                      title="Click to reset balloon size to 100%"
+                    >
+                      {Math.round(clampedScale * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clampedScale >= 1.5}
+                      onClick={() => onChangeBalloonScale(Math.min(1.5, +(clampedScale + 0.1).toFixed(2)))}
+                      className="rounded-r-md border-l border-slate-200 bg-white px-2 py-1 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-40"
+                      title="Increase balloon size"
+                    >
+                      +
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5">
@@ -528,11 +572,13 @@ export const BalloonCanvas: React.FC<Props> = ({
               }
 
               const angle = Math.atan2(ty - cy, tx - cx);
-              const arrowLen = Math.max(5.5, radius * 0.45);
+              const arrowLen = Math.max(3.5, radius * 0.45);
               const ax1 = tx - arrowLen * Math.cos(angle - Math.PI / 6);
               const ay1 = ty - arrowLen * Math.sin(angle - Math.PI / 6);
               const ax2 = tx - arrowLen * Math.cos(angle + Math.PI / 6);
               const ay2 = ty - arrowLen * Math.sin(angle + Math.PI / 6);
+              const lineStrokeW = Math.max(0.8, (isSel ? 2.4 : 1.7) * Math.min(1.15, clampedScale));
+              const ringStrokeW = Math.max(1, (isSel ? 3 : 2.2) * Math.min(1.15, clampedScale));
 
               return (
                 <g key={item.id}>
@@ -556,7 +602,7 @@ export const BalloonCanvas: React.FC<Props> = ({
                         x2={tx}
                         y2={ty}
                         stroke={strokeColor}
-                        strokeWidth={isSel ? 2.4 : 1.7}
+                        strokeWidth={lineStrokeW}
                       />
                       <polygon
                         points={`${tx},${ty} ${ax1},${ay1} ${ax2},${ay2}`}
@@ -586,7 +632,7 @@ export const BalloonCanvas: React.FC<Props> = ({
                       r={isSel ? radius * 1.15 : radius}
                       fill="#ffffff"
                       stroke={strokeColor}
-                      strokeWidth={isSel ? 3 : 2.2}
+                      strokeWidth={ringStrokeW}
                     />
                     <text
                       x={cx}

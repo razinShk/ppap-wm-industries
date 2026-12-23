@@ -205,7 +205,8 @@ export function computeCollisionFreeBalloonPositions(
 export function renderBalloonedCanvasToDataUrl(
   sourceCanvas: HTMLCanvasElement,
   items: BalloonItem[],
-  color = '#1d4ed8'
+  color = '#1d4ed8',
+  balloonScale = 1
 ): string {
   const out = document.createElement('canvas');
   out.width = sourceCanvas.width;
@@ -216,8 +217,12 @@ export function renderBalloonedCanvasToDataUrl(
   const W = out.width;
   const H = out.height;
   const minDim = Math.min(W, H);
-  const r = Math.max(16, Math.min(30, Math.round(minDim * 0.017)));
-  const arrowLen = Math.max(8, Math.round(r * 0.45));
+  const clampedScale = Math.max(0.4, Math.min(1.5, balloonScale || 1));
+  const baseR = Math.max(16, Math.min(30, Math.round(minDim * 0.017)));
+  const r = Math.max(6, Math.round(baseR * clampedScale));
+  const arrowLen = Math.max(4, Math.round(r * 0.45));
+  const leaderWidth = Math.max(1.2, minDim * 0.0016 * Math.min(1.15, clampedScale));
+  const ringWidth = Math.max(1.5, minDim * 0.002 * Math.min(1.15, clampedScale));
 
   for (const item of items) {
     if (item.isVisual || item.balloonX == null || item.balloonY == null) continue;
@@ -247,7 +252,7 @@ export function renderBalloonedCanvasToDataUrl(
         ctx.moveTo(startX, startY);
         ctx.lineTo(target.x, target.y);
         ctx.strokeStyle = itemColor;
-        ctx.lineWidth = Math.max(2, minDim * 0.0016);
+        ctx.lineWidth = leaderWidth;
         ctx.stroke();
 
         // Crisp directional arrowhead pointing directly to the dimension edge
@@ -273,7 +278,7 @@ export function renderBalloonedCanvasToDataUrl(
     ctx.arc(cx, cy, r, 0, Math.PI * 2);
     ctx.fillStyle = '#ffffff';
     ctx.fill();
-    ctx.lineWidth = Math.max(2.5, minDim * 0.002);
+    ctx.lineWidth = ringWidth;
     ctx.strokeStyle = itemColor;
     ctx.stroke();
 
@@ -291,14 +296,16 @@ export function renderBalloonedCanvasToDataUrl(
 export function exportBalloonedPdf(
   sourceCanvas: HTMLCanvasElement,
   items: BalloonItem[],
-  fileName: string
+  fileName: string,
+  balloonScale = 1
 ) {
-  exportMultiPageBalloonedPdf([{ canvas: sourceCanvas, items }], fileName);
+  exportMultiPageBalloonedPdf([{ canvas: sourceCanvas, items }], fileName, balloonScale);
 }
 
 export function exportMultiPageBalloonedPdf(
   pages: Array<{ canvas: HTMLCanvasElement; items: BalloonItem[] }>,
-  fileName: string
+  fileName: string,
+  balloonScale = 1
 ) {
   if (pages.length === 0) return;
   const first = pages[0];
@@ -310,7 +317,7 @@ export function exportMultiPageBalloonedPdf(
   });
 
   pages.forEach((pg, idx) => {
-    const dataUrl = renderBalloonedCanvasToDataUrl(pg.canvas, pg.items);
+    const dataUrl = renderBalloonedCanvasToDataUrl(pg.canvas, pg.items, '#1d4ed8', balloonScale);
     if (idx > 0) {
       const landscape = pg.canvas.width >= pg.canvas.height;
       pdf.addPage([pg.canvas.width, pg.canvas.height], landscape ? 'landscape' : 'portrait');

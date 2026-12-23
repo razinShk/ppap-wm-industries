@@ -200,6 +200,25 @@ export default function App() {
   const [drawing, setDrawing] = useState<RenderedDrawing | null>(null);
   const [drawingPages, setDrawingPages] = useState<RenderedDrawing[]>([]);
   const [activePageIndex, setActivePageIndex] = useState(0);
+  const [balloonScale, setBalloonScale] = useState<number>(() => {
+    try {
+      const saved = parseFloat(localStorage.getItem('wm_ppap_balloon_scale_v1') || '');
+      if (Number.isFinite(saved) && saved >= 0.4 && saved <= 1.5) return saved;
+    } catch {
+      // ignore
+    }
+    return 1;
+  });
+
+  function updateBalloonScale(next: number) {
+    const clamped = Math.max(0.4, Math.min(1.5, +next.toFixed(2)));
+    setBalloonScale(clamped);
+    try {
+      localStorage.setItem('wm_ppap_balloon_scale_v1', String(clamped));
+    } catch {
+      // ignore
+    }
+  }
   const [header, setHeader] = useState<DrawingHeader>(initialSession?.header || DEFAULT_HEADER);
   const [balloons, setBalloons] = useState<BalloonItem[]>(() =>
     initialSession?.balloons?.length ? initialSession.balloons : createDefaultVisualRows()
@@ -797,6 +816,14 @@ export default function App() {
       setHeader(combinedHeader);
       const finalBalloons = renumberBalloons([...createDefaultVisualRows(), ...allNumbered]);
       commitBalloons(finalBalloons);
+      // Auto-scale down balloon circles on dense drawings (> 30 balloons on a page) when at default 100%
+      const maxPerPage = Math.max(
+        0,
+        ...pages.map((_, idx) => allNumbered.filter((b) => (b.pageIndex ?? 0) === idx).length)
+      );
+      if (balloonScale === 1 && maxPerPage > 30) {
+        updateBalloonScale(maxPerPage > 45 ? 0.6 : 0.75);
+      }
       // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
       setPfmeaRows([]);
       setControlPlanRows(
@@ -1433,7 +1460,7 @@ export default function App() {
     const pageBalloons = balloons.filter(
       (b) => !b.isVisual && (b.pageIndex ?? 0) === activePageIndex
     );
-    const url = renderBalloonedCanvasToDataUrl(drawing.canvas, pageBalloons);
+    const url = renderBalloonedCanvasToDataUrl(drawing.canvas, pageBalloons, '#1d4ed8', balloonScale);
     const pageSuffix = drawingPages.length > 1 ? `_P${activePageIndex + 1}` : '';
     const a = document.createElement('a');
     a.href = url;
@@ -1446,7 +1473,7 @@ export default function App() {
     if (pages.length === 0) return;
     const fileName = `Ballooned_${(header.partNo || pages[0].fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
     if (pages.length === 1) {
-      exportBalloonedPdf(pages[0].canvas, balloons, fileName);
+      exportBalloonedPdf(pages[0].canvas, balloons, fileName, balloonScale);
       return;
     }
     exportMultiPageBalloonedPdf(
@@ -1454,7 +1481,8 @@ export default function App() {
         canvas: pg.canvas,
         items: balloons.filter((b) => !b.isVisual && (b.pageIndex ?? 0) === idx),
       })),
-      fileName
+      fileName,
+      balloonScale
     );
   }
 
@@ -1676,7 +1704,14 @@ export default function App() {
   }
 
   async function handleExportExcel(forceComplete = false) {
-    const pngUrl = drawing ? renderBalloonedCanvasToDataUrl(drawing.canvas, balloons) : null;
+    const pngUrl = drawing
+      ? renderBalloonedCanvasToDataUrl(
+          drawing.canvas,
+          balloons.filter((b) => !b.isVisual && (b.pageIndex ?? 0) === activePageIndex),
+          '#1d4ed8',
+          balloonScale
+        )
+      : null;
     const validOps = new Set(processSteps.map((s) => String(s.step)));
     const pfmeaMatchesPfd =
       pfmeaRows.length > 0 && pfmeaRows.every((r) => validOps.has(String(r.opNo)));
@@ -2472,6 +2507,8 @@ export default function App() {
                 setActivePageIndex(idx);
                 if (drawingPages[idx]) setDrawing(drawingPages[idx]);
               }}
+              balloonScale={balloonScale}
+              onChangeBalloonScale={updateBalloonScale}
             />
           </section>
           <section
