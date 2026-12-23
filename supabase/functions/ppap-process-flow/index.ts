@@ -38,6 +38,49 @@ Rules:
   * "Pre-Dispatch Bench" for Final Inspection
   * "Finished Goods Store" for Storage.`;
 
+const GENERATE_PFD_FROM_DRAWING_PROMPT = `You are a senior CNC Manufacturing & Process Planning Engineer.
+Analyze the attached 2D engineering drawing thoroughly (ALL views, sections, details, tolerances, GD&T, threads, surface roughness Ra, heat-treatment/hardening notes, and title block).
+Design a complete, realistic, shop-floor-accurate Process Flow Diagram (PFD) to manufacture this part from raw material to finished goods storage.
+
+Return ONLY valid JSON (no markdown fences, no commentary):
+{
+  "partSummary": {
+    "partNo": "84101200",
+    "partName": "BASE EYE Ø197 x Ø265 x Ø65 (MC)",
+    "material": "SAE 1035 / Forging",
+    "partFamily": "Base Eye / Rod Eye / Trunnion / Shaft / Bracket / Other",
+    "reasoning": "Brief 2-3 sentence summary explaining why these manufacturing operations and sequence were selected from the drawing features."
+  },
+  "steps": [
+    {
+      "step": 10,
+      "symbol": "outsourced_inspect",
+      "operation": "Incoming Inward Inspection",
+      "machine": "Receiving stock / Inward area",
+      "productChars": "Raw Material Grade, Hardness, Forging/Stock Dimensions & Visual Integrity",
+      "processChars": "MTC Verification, Visual Quality",
+      "controlMethod": "Supplier MTC Review & Inward Inspection Log"
+    }
+  ]
+}
+
+PROCESS PLANNING RULES:
+1. Start with Op 10: "Incoming Inward Inspection" (symbol: "outsourced_inspect").
+2. Sequence machining operations in exact real-world CNC shop-floor order (step 20, 30, 40, ...):
+   - If DIN 332 center holes or overall length facing is shown -> include Facing & Centering on CNC Turning before OD/pin turning.
+   - If internal turned bores / counterbores / grooves exist -> include ID Rough / Finish Turning or Boring on CNC Turning.
+   - If external male threads (e.g. M88x2, M106x2) or stepped stems exist -> include OD Turning & Threading on CNC Turning.
+   - If milled flats, cross-bores, or perpendicularity to main bore exist -> include HMC Milling & Cross-Boring on "(HMC) Horizontal Milling Machine with Locator".
+   - If standalone grease ports, bolt-circle holes, or tapped holes (e.g. M8x1, M10x1.5, M22x1.5) exist -> include Drilling & Tapping on "VMC / Drilling Machine" (or combine into HMC if done in the same setup).
+   - If heat-treatment / Induction Hardening / HRC / case depth notes appear on the drawing -> include an outsourced Hardening step (symbol: "outsourced_inspect", machine: "Induction Hardening - Outsource / Receiving Area") BEFORE any post-hardening finish boring/grinding!
+   - If tight tolerances (e.g. K7, H7, D10, Ra <= 0.8, circularity/runout) appear on pins or main bores -> ensure a dedicated Finish Turning / Finish Boring / Grinding step with In-Process Inspection (Y).
+3. Cite ACTUAL key dimensions, threads, fits, GD&T, and hardness values from the drawing inside each step's "productChars" so the PFD is 100% specific to this drawing!
+4. End with:
+   - Identification Marking (symbol: "manufacture", machine: "Etching / Punch Station")
+   - Final Inspection (symbol: "inspect", machine: "Pre-Dispatch Bench")
+   - Move Accepted Material to Storage (symbol: "store", machine: "Finished Goods Store")
+5. "symbol" must be one of: "receipt", "manufacture", "handling", "outsourced", "store", "inspect", "manufacture_inspect", "outsourced_inspect".`;
+
 function buildMapBalloonsPrompt(partName: string, steps: any[], balloons: any[], hasImage: boolean) {
   return `You are a senior CNC manufacturing & QA engineer at WM Industries performing precision BALLOON-TO-OPERATION MAPPING for PPAP Control Plan & PFMEA generation.
 ${hasImage ? "LOOK CAREFULLY AT THE ATTACHED BALLOONED ENGINEERING DRAWING IMAGE! Locate EVERY red numbered balloon (#1, #2, ...) and trace its leader line to see the exact geometric feature on the part (counterbore depth vs cross-bore center-to-flat, one-side face C.D. vs cross-bore/tapping C.D., stem OD chamfer vs bore chamfer vs port chamfer, machined flat vs unmachined raw forging profile)." : ""}
@@ -209,6 +252,9 @@ Deno.serve(async (req: Request) => {
     } else if (mode === "map_balloons") {
       prompt = buildMapBalloonsPrompt(partName || "", steps || [], balloons || [], Boolean(imageDataUrl));
       img = imageDataUrl || undefined;
+    } else if (mode === "generate_pfd_from_drawing") {
+      prompt = GENERATE_PFD_FROM_DRAWING_PROMPT;
+      img = imageDataUrl;
     }
 
     const prediction = await startPrediction(token, prompt, img, model);

@@ -363,6 +363,71 @@ export async function extractProcessFlowAI(opts: {
   }
 }
 
+export interface GeneratedPfdFromDrawingResult {
+  partSummary: {
+    partNo: string;
+    partName: string;
+    material: string;
+    partFamily: string;
+    reasoning: string;
+  };
+  steps: ProcessFlowStep[];
+}
+
+export async function generatePfdFromDrawingAI(
+  imageDataUrl: string
+): Promise<GeneratedPfdFromDrawingResult> {
+  const startedAt = Date.now();
+  try {
+    const data = await callProcessFlowEdge({
+      mode: 'generate_pfd_from_drawing',
+      imageDataUrl,
+    });
+    const rawSteps = Array.isArray(data?.steps) ? data.steps : [];
+    const steps: ProcessFlowStep[] = rawSteps.map((s: any, idx: number) => ({
+      id: crypto.randomUUID(),
+      step: Number(s.step) || (idx + 1) * 10,
+      symbol: s.symbol || 'manufacture_inspect',
+      operation: String(s.operation || ''),
+      machine: String(s.machine || ''),
+      productChars: String(s.productChars || ''),
+      processChars: String(s.processChars || ''),
+      controlMethod: String(s.controlMethod || ''),
+    }));
+    const ps = data?.partSummary || {};
+    const partSummary = {
+      partNo: String(ps.partNo || ''),
+      partName: String(ps.partName || ''),
+      material: String(ps.material || ''),
+      partFamily: String(ps.partFamily || ''),
+      reasoning: String(ps.reasoning || ''),
+    };
+    logAiCall({
+      featureName: 'Auto PFD from Drawing (Lab)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-process-flow',
+      partNo: partSummary.partNo,
+      partName: partSummary.partName,
+      requestSummary: { mode: 'generate_pfd_from_drawing', hasImage: true },
+      responseSummary: { stepsCount: steps.length, partFamily: partSummary.partFamily },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+    return { partSummary, steps };
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Auto PFD from Drawing (Lab)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'generate_pfd_from_drawing', hasImage: true },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
+}
+
 export interface BalloonOpMappingResult {
   balloonNo: string;
   operationNo: string;

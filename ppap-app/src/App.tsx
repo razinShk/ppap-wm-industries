@@ -37,6 +37,7 @@ import {
   Image as ImageIcon,
   PlayCircle,
   Zap,
+  FlaskConical,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import type {
@@ -103,6 +104,7 @@ import { ComparePanel } from './components/ComparePanel';
 import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { AutoPipelinePanel, type AutoPipelineSummary } from './components/AutoPipelinePanel';
+import { AutoPfdLabPanel } from './components/AutoPfdLabPanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
 import {
   deletePersistedDrawing,
@@ -207,7 +209,7 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'auto_ppap' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
+  const [activeTab, setActiveTab] = useState<'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
   const { user: clerkUser } = useUser();
   const userEmail = clerkUser?.primaryEmailAddress?.emailAddress || '';
   const isAdmin = isAdminEmail(userEmail);
@@ -1627,7 +1629,7 @@ export default function App() {
   const numberedBalloonCount = balloons.filter((b) => !b.isVisual).length;
 
   const sidebarItems: Array<{
-    id: 'auto_ppap' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+    id: 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
     stepNum?: string;
     label: string;
     shortLabel: string;
@@ -1642,6 +1644,14 @@ export default function App() {
       badge: 'AUTO',
       icon: Zap,
       accent: 'emerald',
+    },
+    {
+      id: 'pfd_lab',
+      label: 'Auto PFD (Testing)',
+      shortLabel: 'Auto PFD Lab',
+      badge: 'LAB',
+      icon: FlaskConical,
+      accent: 'slate',
     },
     {
       id: 'drawing',
@@ -2279,6 +2289,20 @@ export default function App() {
         </main>
       )}
 
+      {activeTab === 'pfd_lab' && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <AutoPfdLabPanel
+            plantSettings={plantSettings}
+            onSendStepsToWorkflow={(generatedSteps) => {
+              handleChangeProcessSteps(generatedSteps);
+              setActiveTab('pfd');
+              showToast(`Loaded ${generatedSteps.length} generated PFD steps into Step 2!`);
+            }}
+            onToast={showToast}
+          />
+        </main>
+      )}
+
       {activeTab === 'drawing' && (
         <main
           data-tour="drawing-workspace"
@@ -2537,7 +2561,7 @@ export default function App() {
               aria-expanded={mobileMoreOpen}
               aria-label="More navigation steps and account"
               className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
-                mobileMoreOpen || activeTab === 'auto_ppap' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
+                mobileMoreOpen || activeTab === 'auto_ppap' || activeTab === 'pfd_lab' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
                   ? 'bg-white text-blue-600 shadow-xs'
                   : 'text-slate-400 hover:bg-white/10 hover:text-white'
               }`}
@@ -2591,6 +2615,27 @@ export default function App() {
                 </span>
                 <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
                   AUTO
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('pfd_lab');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'pfd_lab'
+                    ? 'bg-violet-50 text-violet-700'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <FlaskConical className="h-4 w-4" />
+                  Auto PFD from Drawing (Testing)
+                </span>
+                <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">
+                  LAB
                 </span>
               </button>
 
