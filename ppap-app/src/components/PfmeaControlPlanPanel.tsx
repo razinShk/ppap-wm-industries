@@ -336,10 +336,10 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
               disabled={aiBusy}
               onClick={onRunAiPfmea}
               className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:opacity-50"
-              title="Use Gemini 3 Pro to tailor part-specific failure modes & 4M causes"
+              title="Tailor part-specific failure modes & 4M causes"
             >
               {aiBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-              {aiBusy ? 'Generating PFMEA…' : 'Tailor PFMEA with AI'}
+              {aiBusy ? 'Generating PFMEA…' : 'Tailor PFMEA'}
             </button>
           </div>
         )}

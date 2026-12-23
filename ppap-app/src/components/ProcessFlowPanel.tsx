@@ -323,7 +323,7 @@ export const ProcessFlowPanel: React.FC<Props> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
-                {busy || 'Auto-Map AI'}
+                {busy || 'Auto-Map'}
               </button>
 
               <button
@@ -543,7 +543,7 @@ export const ProcessFlowPanel: React.FC<Props> = ({
               <div className="flex h-48 flex-col items-center justify-center p-4 text-center">
                 <p className="text-sm font-semibold text-slate-700">No Numbered Balloons Yet</p>
                 <p className="mt-1 text-xs text-slate-500">
-                  Go to <strong>Step 1: Drawing &amp; Balloons</strong> and run Auto-Balloon AI first.
+                  Go to <strong>Step 1: Drawing &amp; Balloons</strong> and run Auto-Balloon first.
                 </p>
               </div>
             ) : (

@@ -28,7 +28,6 @@ export interface AutoPipelineSummary {
 }
 
 interface Props {
-  activeModelLabel: string;
   analysisMode: 'single' | 'deep';
   onChangeAnalysisMode: (mode: 'single' | 'deep') => void;
   onRunPipeline: (
@@ -43,7 +42,7 @@ interface Props {
 
 const STAGES = [
   {
-    title: '1. Drawing Render, AI Auto-Ballooning & Dimensional Results',
+    title: '1. Drawing Render, Auto-Ballooning & Dimensional Results',
     subtitle: 'Extracts title block, general tolerances, GD&T, and places collision-free balloons',
   },
   {
@@ -55,7 +54,7 @@ const STAGES = [
     subtitle: 'Matches every ballooned characteristic to its exact manufacturing operation',
   },
   {
-    title: '4. Generate Control Plan & AI PFMEA',
+    title: '4. Generate Control Plan & PFMEA',
     subtitle: 'Builds operation-wise Control Plan rows and part-specific PFMEA failure modes',
   },
   {
@@ -71,7 +70,6 @@ function formatBytes(bytes: number): string {
 }
 
 export const AutoPipelinePanel: React.FC<Props> = ({
-  activeModelLabel,
   analysisMode,
   onChangeAnalysisMode,
   onRunPipeline,
@@ -100,7 +98,7 @@ export const AutoPipelinePanel: React.FC<Props> = ({
     setError(null);
     setResult(null);
     setActiveStage(0);
-    setStageDetail(`Starting with ${activeModelLabel}…`);
+    setStageDetail('Starting automated PPAP pipeline…');
     try {
       const summary = await onRunPipeline(dFile, pFile, (stageIdx, detail) => {
         setActiveStage(stageIdx);
@@ -161,9 +159,6 @@ export const AutoPipelinePanel: React.FC<Props> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-lg font-bold text-slate-900">Auto PPAP (1-Step Dual Upload)</h1>
-                <span className="rounded-full bg-blue-50 px-2.5 py-0.5 text-[11px] font-semibold text-blue-700">
-                  Model: {activeModelLabel}
-                </span>
               </div>
               <p className="mt-1 text-xs text-slate-600">
                 Upload your <span className="font-semibold text-slate-800">Engineering Drawing</span> on the left and{' '}
@@ -258,7 +253,7 @@ export const AutoPipelinePanel: React.FC<Props> = ({
             </h2>
             <p className="mt-1 text-xs text-slate-500">
               {drawingFile
-                ? `${formatBytes(drawingFile.size)} · Ready for AI Auto-Ballooning`
+                ? `${formatBytes(drawingFile.size)} · Ready for Auto-Ballooning`
                 : 'Drag & drop customer 2D drawing PDF or image here, or click to browse'}
             </p>
 

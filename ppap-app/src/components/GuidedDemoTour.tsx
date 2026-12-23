@@ -56,7 +56,7 @@ export const DEMO_STEPS: DemoStep[] = [
     title: 'Step 1: Upload Your Drawing',
     actionHint: 'Click "Upload PDF / PNG" (or pick from DesignDrawing/)',
     description:
-      'Upload an engineering drawing (PDF, PNG, or JPG). As soon as your drawing finishes loading, this guide will automatically move to Step 2 (Auto-Balloon AI).',
+      'Upload an engineering drawing (PDF, PNG, or JPG). As soon as your drawing finishes loading, this guide will automatically move to Step 2 (Auto-Balloon).',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
@@ -64,7 +64,7 @@ export const DEMO_STEPS: DemoStep[] = [
       !cur.isBusy &&
       cur.hasDrawing &&
       (cur.drawingLoadCount > base.drawingLoadCount || (!base.hasDrawing && cur.hasDrawing)),
-    completedBanner: 'Drawing uploaded! Moving to Auto-Balloon AI…',
+    completedBanner: 'Drawing uploaded! Moving to Auto-Balloon…',
     statusText: (cur, base) => {
       if (cur.isBusy) return { done: false, busy: true, label: cur.busyMsg || 'Loading drawing…' };
       const done =
@@ -79,10 +79,10 @@ export const DEMO_STEPS: DemoStep[] = [
   {
     id: 'auto-balloon',
     target: 'auto-balloon',
-    title: 'Step 2: Run Auto-Balloon AI',
-    actionHint: 'Click "Auto-Balloon AI" in the top bar',
+    title: 'Step 2: Run Auto-Balloon',
+    actionHint: 'Click "Auto-Balloon" in the top bar',
     description:
-      'Click Auto-Balloon AI now. This guide stays with you while AI scans the drawing, detects all dimensions & tolerances, and automatically moves on once the balloons appear.',
+      'Click Auto-Balloon now. This guide stays with you while scanning the drawing, detecting all dimensions & tolerances, and automatically moves on once the balloons appear.',
     tab: 'drawing',
     requireEditBar: true,
     requireMetadata: false,
@@ -93,7 +93,7 @@ export const DEMO_STEPS: DemoStep[] = [
     completedBanner: 'Auto-Balloon complete! Showing your results…',
     statusText: (cur, base) => {
       if (cur.isBusy) {
-        return { done: false, busy: true, label: cur.busyMsg || 'Running Auto-Balloon AI…' };
+        return { done: false, busy: true, label: cur.busyMsg || 'Running Auto-Balloon…' };
       }
       const done =
         cur.balloonCount > 0 &&
@@ -101,7 +101,7 @@ export const DEMO_STEPS: DemoStep[] = [
       if (done) {
         return { done: true, label: `Detected ${cur.balloonCount} dimensions — advancing…` };
       }
-      return { done: false, label: 'Click Auto-Balloon AI above to detect dimensions' };
+      return { done: false, label: 'Click Auto-Balloon above to detect dimensions' };
     },
   },
   {
@@ -154,9 +154,9 @@ export const DEMO_STEPS: DemoStep[] = [
     target: 'pfd-automap',
     mobileTarget: 'mobile-step-pfd',
     title: 'Step 5: Auto-Map Balloons to Operations',
-    actionHint: 'Click "Auto-Map AI" to assign every balloon to its machining op',
+    actionHint: 'Click "Auto-Map" to assign every balloon to its machining op',
     description:
-      'Click Auto-Map AI (or assign operations manually) to link each dimension to its manufacturing step. The guide automatically advances once mapping finishes.',
+      'Click Auto-Map (or assign operations manually) to link each dimension to its manufacturing step. The guide automatically advances once mapping finishes.',
     tab: 'pfd',
     requireEditBar: false,
     requireMetadata: false,
@@ -182,7 +182,7 @@ export const DEMO_STEPS: DemoStep[] = [
       }
       return {
         done: false,
-        label: `${cur.mappedBalloonCount} / ${cur.balloonCount} balloons mapped — click Auto-Map AI`,
+        label: `${cur.mappedBalloonCount} / ${cur.balloonCount} balloons mapped — click Auto-Map`,
       };
     },
   },
@@ -191,7 +191,7 @@ export const DEMO_STEPS: DemoStep[] = [
     target: 'pfmea-generate',
     mobileTarget: 'mobile-step-pfmea',
     title: 'Step 6: Generate PFMEA & Control Plan',
-    actionHint: 'Click "Auto-Generate PFMEA & CP (Instant)" or "Tailor PFMEA with AI"',
+    actionHint: 'Click "Auto-Generate PFMEA & CP (Instant)" or "Tailor PFMEA"',
     description:
       'Generate your PFMEA and Control Plan from the mapped operations. The guide automatically moves forward once your PFMEA & Control Plan rows are created.',
     tab: 'pfmea_cp',
@@ -214,7 +214,7 @@ export const DEMO_STEPS: DemoStep[] = [
       }
       return {
         done: false,
-        label: 'Click Auto-Generate PFMEA & CP (Instant) or Tailor with AI',
+        label: 'Click Auto-Generate PFMEA & CP (Instant) or Tailor PFMEA',
       };
     },
   },

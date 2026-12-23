@@ -36,7 +36,6 @@ import {
   Table2,
   Image as ImageIcon,
   PlayCircle,
-  Cpu,
   Zap,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
@@ -103,12 +102,6 @@ import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { AutoPipelinePanel, type AutoPipelineSummary } from './components/AutoPipelinePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
-import {
-  AI_MODEL_OPTIONS,
-  aiModelLabel,
-  getSelectedAiModel,
-  setSelectedAiModel,
-} from './lib/aiModels';
 import {
   deletePersistedDrawing,
   loadPersistedDrawing,
@@ -238,15 +231,6 @@ export default function App() {
     }
   });
   const [demoStep, setDemoStep] = useState(0);
-  const [aiModel, setAiModel] = useState<string>(() => getSelectedAiModel());
-  const [customModelDraft, setCustomModelDraft] = useState('');
-  const isPresetModel = AI_MODEL_OPTIONS.some((m) => m.id === aiModel);
-
-  function changeAiModel(id: string) {
-    setAiModel(id);
-    setSelectedAiModel(id);
-    showToast(`AI model set to ${aiModelLabel(id)}`);
-  }
   const [demoEvents, setDemoEvents] = useState({
     drawingLoadCount: 0,
     autoBalloonRunCount: 0,
@@ -521,7 +505,7 @@ export default function App() {
     onStage?.('Layer 1: Preparing high-res drawing image…');
     const { fullOverviewDataUrl, tiles } = buildHybridCrops(targetDrawing.canvas);
 
-    onStage?.(`Layer 2: Analyzing drawing (1 API call via ${aiModelLabel(aiModel)})…`);
+    onStage?.('Layer 2: Analyzing drawing…');
     const combined = await extractCombinedDrawing(fullOverviewDataUrl);
 
     const mergedHeader: DrawingHeader = {
@@ -1238,7 +1222,7 @@ export default function App() {
       return;
     }
     setPfmeaAiBusy(true);
-    setBusyMsg('Tailoring PFMEA with Gemini 3 Pro (safe to switch tabs)…');
+    setBusyMsg('Tailoring PFMEA (safe to switch tabs)…');
     setErrorMsg(null);
     try {
       const aiRows = await generatePfmeaWithAI({
@@ -1347,15 +1331,15 @@ export default function App() {
           .filter(Boolean);
         if (vals.length) lines.push(vals.join(' | '));
       });
-      onProgress(1, `Extracting Process Flow steps via ${aiModelLabel(aiModel)}…`);
+      onProgress(1, 'Extracting Process Flow steps…');
       extractedSteps = await extractProcessFlowAI({ pfdText: lines.join('\n') });
     } else if (lowerPfd.endsWith('.csv') || lowerPfd.endsWith('.txt')) {
       const text = await pfdFile.text();
-      onProgress(1, `Extracting Process Flow steps via ${aiModelLabel(aiModel)}…`);
+      onProgress(1, 'Extracting Process Flow steps…');
       extractedSteps = await extractProcessFlowAI({ pfdText: text });
     } else {
       const renderedPfd = await renderDrawingFile(pfdFile, pfdFile.name);
-      onProgress(1, `Extracting Process Flow from image via ${aiModelLabel(aiModel)}…`);
+      onProgress(1, 'Extracting Process Flow from image…');
       extractedSteps = await extractProcessFlowAI({ imageDataUrl: renderedPfd.dataUrl });
     }
 
@@ -1785,55 +1769,6 @@ export default function App() {
                   <option value="deep">Deep Scan (5 Sequential Calls)</option>
                 </select>
 
-                {/* AI Model Selector (cheaper / faster models for testing) */}
-                <div
-                  data-tour="ai-model"
-                  className="flex items-center gap-1 rounded-lg border border-violet-200 bg-violet-50 px-2 py-2 md:py-1"
-                  title={
-                    AI_MODEL_OPTIONS.find((m) => m.id === aiModel)?.note ||
-                    'Custom Replicate model (must accept prompt + image_input or images)'
-                  }
-                >
-                  <Cpu className="h-3.5 w-3.5 shrink-0 text-violet-600" />
-                  <select
-                    value={isPresetModel ? aiModel : '__custom__'}
-                    onChange={(e) => {
-                      if (e.target.value === '__custom__') {
-                        setCustomModelDraft(isPresetModel ? '' : aiModel);
-                        setAiModel('__custom__');
-                      } else {
-                        changeAiModel(e.target.value);
-                      }
-                    }}
-                    aria-label="AI model"
-                    className="max-w-40 bg-transparent text-xs font-semibold text-violet-900 focus:outline-none"
-                  >
-                    {AI_MODEL_OPTIONS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label}
-                        {m.tier === 'cheap' ? ' · cheap' : m.tier === 'best' ? ' · best' : ''}
-                      </option>
-                    ))}
-                    <option value="__custom__">Custom model…</option>
-                  </select>
-                  {(!isPresetModel || aiModel === '__custom__') && (
-                    <input
-                      value={customModelDraft || (aiModel !== '__custom__' ? aiModel : '')}
-                      onChange={(e) => setCustomModelDraft(e.target.value.trim())}
-                      onBlur={() => {
-                        if (/^[\w.-]+\/[\w.-]+$/.test(customModelDraft)) changeAiModel(customModelDraft);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && /^[\w.-]+\/[\w.-]+$/.test(customModelDraft)) {
-                          changeAiModel(customModelDraft);
-                        }
-                      }}
-                      placeholder="owner/model"
-                      className="w-32 rounded border border-violet-200 bg-white px-1.5 py-0.5 text-[11px] text-violet-900"
-                    />
-                  )}
-                </div>
-
                 {/* Auto-Balloon CTA */}
                 <button
                   type="button"
@@ -1847,7 +1782,7 @@ export default function App() {
                   ) : (
                     <Sparkles className="h-3.5 w-3.5" />
                   )}
-                  Auto-Balloon AI
+                  Auto-Balloon
                 </button>
 
                 <div className="hidden h-5 w-px bg-slate-200 sm:block" />
@@ -2181,7 +2116,6 @@ export default function App() {
       {activeTab === 'auto_ppap' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <AutoPipelinePanel
-            activeModelLabel={aiModelLabel(aiModel)}
             analysisMode={analysisMode}
             onChangeAnalysisMode={setAnalysisMode}
             onRunPipeline={runFullAutoPipeline}

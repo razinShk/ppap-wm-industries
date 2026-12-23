@@ -40,12 +40,6 @@ export const DEFAULT_AI_MODEL = 'google/gemini-3-pro';
 const STORAGE_KEY = 'ppap_wm_ai_model_v1';
 
 export function getSelectedAiModel(): string {
-  try {
-    const v = localStorage.getItem(STORAGE_KEY);
-    if (v && /^[\w.-]+\/[\w.-]+$/.test(v)) return v;
-  } catch {
-    // ignore
-  }
   return DEFAULT_AI_MODEL;
 }
 
