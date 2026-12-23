@@ -86,6 +86,8 @@ export interface BalloonItem {
   balloonX?: number | null;
   /** Balloon center Y in normalized 0..1000 full image coordinates */
   balloonY?: number | null;
+  /** 0-based page index for multi-page drawings (defaults to 0) */
+  pageIndex?: number;
   obs: [string, string, string, string, string];
   remarks: string;
   operationNo?: string;

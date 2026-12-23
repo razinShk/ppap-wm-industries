@@ -58,6 +58,61 @@ export async function renderDrawingFile(file: File | Blob, fileName: string): Pr
   };
 }
 
+/**
+ * Renders one or more uploaded PDF / PNG / JPG files into up to `maxPages` (default 5) RenderedDrawing pages.
+ */
+export async function renderDrawingFiles(
+  files: File[],
+  maxPages = 5
+): Promise<{ pages: RenderedDrawing[]; truncated: boolean }> {
+  const pages: RenderedDrawing[] = [];
+  let truncated = false;
+
+  for (const file of files) {
+    if (pages.length >= maxPages) {
+      truncated = true;
+      break;
+    }
+    const isPdf = file.name.toLowerCase().endsWith('.pdf') || file.type === 'application/pdf';
+    if (isPdf) {
+      const arrayBuffer = await file.arrayBuffer();
+      const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+      const remaining = maxPages - pages.length;
+      if (pdf.numPages > remaining) truncated = true;
+      const count = Math.min(pdf.numPages, remaining);
+
+      for (let p = 1; p <= count; p++) {
+        const page = await pdf.getPage(p);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const targetWidth = 2400;
+        const scale = Math.min(3.5, Math.max(1.8, targetWidth / baseViewport.width));
+        const viewport = page.getViewport({ scale });
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(viewport.width);
+        canvas.height = Math.round(viewport.height);
+        const ctx = canvas.getContext('2d')!;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        await page.render({ canvasContext: ctx, viewport }).promise;
+        pages.push({
+          fileName: pdf.numPages > 1 ? `${file.name} (Page ${p})` : file.name,
+          dataUrl: canvas.toDataURL('image/png'),
+          width: canvas.width,
+          height: canvas.height,
+          canvas,
+        });
+      }
+    } else {
+      const rendered = await renderDrawingFile(file, file.name);
+      pages.push(rendered);
+    }
+  }
+
+  return { pages, truncated };
+}
+
 function cropCanvas(
   source: HTMLCanvasElement,
   x0Norm: number,

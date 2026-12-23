@@ -36,6 +36,9 @@ interface Props {
   onUndo?: () => void;
   onRedo?: () => void;
   onDeleteSelected?: () => void;
+  pageCount?: number;
+  activePageIndex?: number;
+  onSelectPage?: (idx: number) => void;
 }
 
 export const BalloonCanvas: React.FC<Props> = ({
@@ -53,6 +56,9 @@ export const BalloonCanvas: React.FC<Props> = ({
   onUndo,
   onRedo,
   onDeleteSelected,
+  pageCount = 1,
+  activePageIndex = 0,
+  onSelectPage,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [addMode, setAddMode] = useState(false);
@@ -121,7 +127,9 @@ export const BalloonCanvas: React.FC<Props> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [drawing, isFullScreen, addMode, showShortcuts, selectedId, onSelect]);
 
-  const numbered = balloons.filter((b) => !b.isVisual && b.balloonX != null && b.balloonY != null);
+  const numbered = balloons.filter(
+    (b) => !b.isVisual && b.balloonX != null && b.balloonY != null && (b.pageIndex ?? 0) === activePageIndex
+  );
 
   function clientToNorm(clientX: number, clientY: number): { x: number; y: number } | null {
     const svg = svgRef.current;
@@ -425,6 +433,46 @@ export const BalloonCanvas: React.FC<Props> = ({
           </div>
         )}
       </div>
+
+      {/* Multi-Page Drawing Switcher (shown when 2–5 pages are loaded) */}
+      {pageCount > 1 && onSelectPage && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1.5">
+          <div className="flex flex-wrap items-center gap-1">
+            {Array.from({ length: pageCount }, (_, idx) => {
+              const count = balloons.filter(
+                (b) => !b.isVisual && (b.pageIndex ?? 0) === idx
+              ).length;
+              const isAct = idx === activePageIndex;
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  onClick={() => onSelectPage(idx)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-colors ${
+                    isAct
+                      ? 'bg-blue-600 text-white shadow-2xs'
+                      : 'border border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  <span>Page {idx + 1}</span>
+                  {count > 0 && (
+                    <span
+                      className={`rounded-full px-1.5 py-px text-[10px] font-bold ${
+                        isAct ? 'bg-white/20 text-white' : 'bg-blue-50 text-blue-700'
+                      }`}
+                    >
+                      {count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            Page {activePageIndex + 1} of {pageCount} · Export PDF includes all {pageCount} ballooned pages
+          </span>
+        </div>
+      )}
 
       {/* Scrollable Drawing Viewport */}
       <div className="relative flex-1 overflow-auto p-3">

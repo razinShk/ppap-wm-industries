@@ -59,7 +59,12 @@ import type {
   SpcConfig,
   ToolingLibraryItem,
 } from './types';
-import { renderDrawingFile, buildHybridCrops, rotateRenderedDrawing } from './lib/pdfRenderer';
+import {
+  renderDrawingFile,
+  renderDrawingFiles,
+  buildHybridCrops,
+  rotateRenderedDrawing,
+} from './lib/pdfRenderer';
 import {
   extractCombinedDrawing,
   extractDimensionsFromTile,
@@ -93,6 +98,7 @@ import {
 import {
   computeCollisionFreeBalloonPositions,
   exportBalloonedPdf,
+  exportMultiPageBalloonedPdf,
   renderBalloonedCanvasToDataUrl,
 } from './lib/balloonPlacer';
 import { exportDimensionalResultExcel, exportProcessFlowExcel } from './lib/excelExporter';
@@ -192,6 +198,8 @@ export default function App() {
   const [localFiles, setLocalFiles] = useState<string[]>([]);
   const [selectedLocalFile, setSelectedLocalFile] = useState(initialSession?.selectedLocalFile || '');
   const [drawing, setDrawing] = useState<RenderedDrawing | null>(null);
+  const [drawingPages, setDrawingPages] = useState<RenderedDrawing[]>([]);
+  const [activePageIndex, setActivePageIndex] = useState(0);
   const [header, setHeader] = useState<DrawingHeader>(initialSession?.header || DEFAULT_HEADER);
   const [balloons, setBalloons] = useState<BalloonItem[]>(() =>
     initialSession?.balloons?.length ? initialSession.balloons : createDefaultVisualRows()
@@ -546,6 +554,8 @@ export default function App() {
     setBusyMsg(`Rendering ${fileName} at high DPI…`);
     try {
       const rendered = await renderDrawingFile(file, fileName);
+      setDrawingPages([rendered]);
+      setActivePageIndex(0);
       setDrawing(rendered);
       savePersistedDrawing('active', rendered);
       setDemoEvents((ev) => ({ ...ev, drawingLoadCount: ev.drawingLoadCount + 1 }));
@@ -568,11 +578,47 @@ export default function App() {
   }
 
   async function handleFileUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
+    const fileList = e.target.files ? Array.from(e.target.files) : [];
+    if (fileList.length === 0) return;
     setSelectedLocalFile('');
-    await loadFileObject(file, file.name);
     e.target.value = '';
+
+    setErrorMsg(null);
+    setBusyMsg(
+      fileList.length > 1
+        ? `Rendering ${Math.min(5, fileList.length)} drawing images at high DPI…`
+        : `Rendering ${fileList[0].name} at high DPI…`
+    );
+    try {
+      const { pages, truncated } = await renderDrawingFiles(fileList, 5);
+      if (pages.length === 0) return;
+      setDrawingPages(pages);
+      setActivePageIndex(0);
+      setDrawing(pages[0]);
+      savePersistedDrawing('active', pages[0]);
+      setDemoEvents((ev) => ({ ...ev, drawingLoadCount: ev.drawingLoadCount + 1 }));
+      setSavedId(null);
+      clearBalloonHistory();
+      setBalloons(createDefaultVisualRows());
+      setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
+      setProcessSteps([]);
+      setPfmeaRows([]);
+      setControlPlanRows([]);
+      setSpc(createDefaultSpcConfig([]));
+      setMsaStudies(createDefaultMsaConfigs([], instruments, plantSettings));
+      setSelectedId(null);
+      if (pages.length > 1) {
+        showToast(
+          truncated
+            ? `Loaded first 5 pages (max 5 supported). Click Auto-Balloon to analyze all 5 pages!`
+            : `Loaded ${pages.length} drawing pages! Click Auto-Balloon to analyze all ${pages.length} pages.`
+        );
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to render drawing');
+    } finally {
+      setBusyMsg(null);
+    }
   }
 
   async function handleLoadLocalFile(name: string) {
@@ -708,26 +754,62 @@ export default function App() {
   }
 
   async function runAutoBalloon() {
-    if (!drawing) return;
+    const pages = drawingPages.length > 0 ? drawingPages : drawing ? [drawing] : [];
+    if (pages.length === 0) return;
     setErrorMsg(null);
-    setBusyMsg('Layer 1: Preparing high-res drawing image…');
+    setBusyMsg(
+      pages.length > 1
+        ? `Page 1/${pages.length}: Preparing high-res drawing image…`
+        : 'Layer 1: Preparing high-res drawing image…'
+    );
 
     try {
-      const { mergedHeader, nextBalloons, placedCount } = await executeAutoBalloonFor(
-        drawing,
-        header,
-        (msg) => setBusyMsg(msg)
-      );
-      commitBalloons(nextBalloons);
+      let combinedHeader: DrawingHeader = { ...header };
+      const allNumbered: BalloonItem[] = [];
+
+      for (let p = 0; p < pages.length; p++) {
+        const pageDrawing = pages[p];
+        const prefix = pages.length > 1 ? `Page ${p + 1}/${pages.length}: ` : '';
+        const { mergedHeader, nextBalloons } = await executeAutoBalloonFor(
+          pageDrawing,
+          combinedHeader,
+          (msg) => setBusyMsg(`${prefix}${msg}`)
+        );
+        if (p === 0) {
+          combinedHeader = mergedHeader;
+        } else {
+          combinedHeader = {
+            ...combinedHeader,
+            partNo: combinedHeader.partNo || mergedHeader.partNo,
+            partName: combinedHeader.partName || mergedHeader.partName,
+            modelNo: combinedHeader.modelNo || mergedHeader.modelNo,
+            material: combinedHeader.material || mergedHeader.material,
+            generalTolDistance: combinedHeader.generalTolDistance ?? mergedHeader.generalTolDistance,
+            generalTolAngle: combinedHeader.generalTolAngle ?? mergedHeader.generalTolAngle,
+          };
+        }
+        const pageItems = nextBalloons
+          .filter((b) => !b.isVisual)
+          .map((b) => ({ ...b, pageIndex: p }));
+        allNumbered.push(...pageItems);
+      }
+
+      setHeader(combinedHeader);
+      const finalBalloons = renumberBalloons([...createDefaultVisualRows(), ...allNumbered]);
+      commitBalloons(finalBalloons);
       // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
       setPfmeaRows([]);
       setControlPlanRows(
         processSteps.length > 0
-          ? generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, mergedHeader, plantSettings)
+          ? generateControlPlanFromKnowledgeBase(processSteps, finalBalloons, toolingLibrary, combinedHeader, plantSettings)
           : []
       );
       setDemoEvents((ev) => ({ ...ev, autoBalloonRunCount: ev.autoBalloonRunCount + 1 }));
-      showToast(`Auto-ballooned ${placedCount} dimensions!`);
+      showToast(
+        pages.length > 1
+          ? `Auto-ballooned ${allNumbered.length} dimensions across ${pages.length} pages!`
+          : `Auto-ballooned ${allNumbered.length} dimensions!`
+      );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Auto-ballooning failed');
     } finally {
@@ -876,6 +958,7 @@ export default function App() {
       bbox: [yNorm - 15, xNorm - 15, yNorm + 15, xNorm + 15],
       balloonX: xNorm,
       balloonY: yNorm,
+      pageIndex: activePageIndex,
       obs: ['', '', '', '', ''],
       remarks: '',
     };
@@ -887,7 +970,10 @@ export default function App() {
     if (!drawing) return;
     const rotated = rotateRenderedDrawing(drawing, angleDeg);
     setDrawing(rotated);
-    savePersistedDrawing('active', rotated);
+    if (drawingPages.length > 0) {
+      setDrawingPages((prev) => prev.map((pg, idx) => (idx === activePageIndex ? rotated : pg)));
+    }
+    if (activePageIndex === 0) savePersistedDrawing('active', rotated);
 
     const rotatePoint = (x: number, y: number): [number, number] => {
       if (angleDeg === 90) return [1000 - y, x];
@@ -897,7 +983,7 @@ export default function App() {
 
     setBalloons((prev) =>
       prev.map((b) => {
-        if (b.isVisual) return b;
+        if (b.isVisual || (b.pageIndex ?? 0) !== activePageIndex) return b;
         let nextBbox = b.bbox;
         if (b.bbox) {
           const [ymin, xmin, ymax, xmax] = b.bbox;
@@ -1239,6 +1325,8 @@ export default function App() {
   function handleStartNewWork() {
     const archived = archiveCurrentWorkToHistory();
     setDrawing(null);
+    setDrawingPages([]);
+    setActivePageIndex(0);
     deletePersistedDrawing('active');
     setSelectedLocalFile('');
     setHeader({ ...DEFAULT_HEADER, inspectionDate: todayDDMMYYYY() });
@@ -1342,19 +1430,31 @@ export default function App() {
 
   function handleExportPng() {
     if (!drawing) return;
-    const url = renderBalloonedCanvasToDataUrl(drawing.canvas, balloons);
+    const pageBalloons = balloons.filter(
+      (b) => !b.isVisual && (b.pageIndex ?? 0) === activePageIndex
+    );
+    const url = renderBalloonedCanvasToDataUrl(drawing.canvas, pageBalloons);
+    const pageSuffix = drawingPages.length > 1 ? `_P${activePageIndex + 1}` : '';
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Ballooned_${(header.partNo || drawing.fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}.png`;
+    a.download = `Ballooned_${(header.partNo || drawing.fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}${pageSuffix}.png`;
     a.click();
   }
 
   function handleExportPdf() {
-    if (!drawing) return;
-    exportBalloonedPdf(
-      drawing.canvas,
-      balloons,
-      `Ballooned_${(header.partNo || drawing.fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`
+    const pages = drawingPages.length > 0 ? drawingPages : drawing ? [drawing] : [];
+    if (pages.length === 0) return;
+    const fileName = `Ballooned_${(header.partNo || pages[0].fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
+    if (pages.length === 1) {
+      exportBalloonedPdf(pages[0].canvas, balloons, fileName);
+      return;
+    }
+    exportMultiPageBalloonedPdf(
+      pages.map((pg, idx) => ({
+        canvas: pg.canvas,
+        items: balloons.filter((b) => !b.isVisual && (b.pageIndex ?? 0) === idx),
+      })),
+      fileName
     );
   }
 
@@ -1897,15 +1997,17 @@ export default function App() {
                   </div>
                 )}
 
-                {/* Upload PDF / PNG */}
+                {/* Upload PDF / PNG (supports multi-page PDF or up to 5 images) */}
                 <label
                   data-tour="upload-drawing"
+                  title="Upload a PDF (up to 5 pages) or select up to 5 PNG/JPG images at once"
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 md:py-1.5"
                 >
                   <Upload className="h-3.5 w-3.5 text-slate-500" />
-                  Upload PDF / PNG
+                  Upload PDF / PNG (1–5)
                   <input
                     type="file"
+                    multiple
                     accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
                     onChange={handleFileUpload}
                     className="hidden"
@@ -2364,6 +2466,12 @@ export default function App() {
                     }
                   : undefined
               }
+              pageCount={drawingPages.length || (drawing ? 1 : 0)}
+              activePageIndex={activePageIndex}
+              onSelectPage={(idx) => {
+                setActivePageIndex(idx);
+                if (drawingPages[idx]) setDrawing(drawingPages[idx]);
+              }}
             />
           </section>
           <section
@@ -2374,7 +2482,14 @@ export default function App() {
             <DimensionalTable
               balloons={balloons}
               selectedId={selectedId}
-              onSelect={setSelectedId}
+              onSelect={(id) => {
+                setSelectedId(id);
+                const hit = balloons.find((b) => b.id === id);
+                if (hit && !hit.isVisual && hit.pageIndex != null && drawingPages[hit.pageIndex]) {
+                  setActivePageIndex(hit.pageIndex);
+                  setDrawing(drawingPages[hit.pageIndex]);
+                }
+              }}
               onUpdate={handleUpdateBalloon}
               onDelete={handleDeleteBalloon}
               onAddRow={handleAddTableRow}

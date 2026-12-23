@@ -293,13 +293,30 @@ export function exportBalloonedPdf(
   items: BalloonItem[],
   fileName: string
 ) {
-  const dataUrl = renderBalloonedCanvasToDataUrl(sourceCanvas, items);
-  const landscape = sourceCanvas.width >= sourceCanvas.height;
+  exportMultiPageBalloonedPdf([{ canvas: sourceCanvas, items }], fileName);
+}
+
+export function exportMultiPageBalloonedPdf(
+  pages: Array<{ canvas: HTMLCanvasElement; items: BalloonItem[] }>,
+  fileName: string
+) {
+  if (pages.length === 0) return;
+  const first = pages[0];
+  const firstLandscape = first.canvas.width >= first.canvas.height;
   const pdf = new jsPDF({
-    orientation: landscape ? 'landscape' : 'portrait',
+    orientation: firstLandscape ? 'landscape' : 'portrait',
     unit: 'px',
-    format: [sourceCanvas.width, sourceCanvas.height],
+    format: [first.canvas.width, first.canvas.height],
   });
-  pdf.addImage(dataUrl, 'PNG', 0, 0, sourceCanvas.width, sourceCanvas.height);
+
+  pages.forEach((pg, idx) => {
+    const dataUrl = renderBalloonedCanvasToDataUrl(pg.canvas, pg.items);
+    if (idx > 0) {
+      const landscape = pg.canvas.width >= pg.canvas.height;
+      pdf.addPage([pg.canvas.width, pg.canvas.height], landscape ? 'landscape' : 'portrait');
+    }
+    pdf.addImage(dataUrl, 'PNG', 0, 0, pg.canvas.width, pg.canvas.height);
+  });
+
   pdf.save(fileName);
 }
