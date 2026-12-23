@@ -243,16 +243,30 @@ export default function App() {
     setHistoryTick((t) => t + 1);
   }
 
-  function commitBalloons(nextBalloons: BalloonItem[], syncCp = false) {
-    undoStackRef.current = [...undoStackRef.current.slice(-49), balloons];
-    redoStackRef.current = [];
-    setHistoryTick((t) => t + 1);
-    setBalloons(nextBalloons);
+  function syncDownstreamFromBalloons(nextBalloons: BalloonItem[], syncCp: boolean) {
     if (syncCp && processSteps.length > 0 && controlPlanRows.length > 0) {
       setControlPlanRows(
         generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
       );
     }
+    setSpc((prev) => ({
+      ...createDefaultSpcConfig(nextBalloons),
+      readings: prev.readings,
+    }));
+    const hasManualMsa = msaStudies.some((m) => (m.readings?.length ?? 0) > 0);
+    if (!hasManualMsa) {
+      setMsaStudies(
+        createDefaultMsaConfigs(nextBalloons, instruments, plantSettings, header.generalTolDistance)
+      );
+    }
+  }
+
+  function commitBalloons(nextBalloons: BalloonItem[], syncCp = false) {
+    undoStackRef.current = [...undoStackRef.current.slice(-49), balloons];
+    redoStackRef.current = [];
+    setHistoryTick((t) => t + 1);
+    setBalloons(nextBalloons);
+    syncDownstreamFromBalloons(nextBalloons, syncCp);
   }
 
   function handleUndo() {
@@ -266,11 +280,7 @@ export default function App() {
     if (selectedId && !prevBalloons.some((b) => b.id === selectedId)) {
       setSelectedId(null);
     }
-    if (processSteps.length > 0 && controlPlanRows.length > 0) {
-      setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, prevBalloons, toolingLibrary, header)
-      );
-    }
+    syncDownstreamFromBalloons(prevBalloons, true);
     showToast('Undid balloon change');
   }
 
@@ -285,11 +295,7 @@ export default function App() {
     if (selectedId && !nextBalloons.some((b) => b.id === selectedId)) {
       setSelectedId(null);
     }
-    if (processSteps.length > 0 && controlPlanRows.length > 0) {
-      setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
-      );
-    }
+    syncDownstreamFromBalloons(nextBalloons, true);
     showToast('Redid balloon change');
   }
 
@@ -2319,6 +2325,15 @@ export default function App() {
               canRedo={redoStackRef.current.length > 0}
               onUndo={handleUndo}
               onRedo={handleRedo}
+              onDeleteSelected={
+                selectedId
+                  ? () => {
+                      const target = balloons.find((b) => b.id === selectedId);
+                      handleDeleteBalloon(selectedId);
+                      if (target) showToast(`Deleted Balloon #${target.balloonNo}`);
+                    }
+                  : undefined
+              }
             />
           </section>
           <section

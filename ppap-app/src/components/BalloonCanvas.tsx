@@ -16,6 +16,7 @@ import {
   Redo2,
   Keyboard,
   X,
+  Trash2,
 } from 'lucide-react';
 import type { BalloonItem, RenderedDrawing } from '../types';
 import { nearestEdgePoint } from '../lib/balloonPlacer';
@@ -34,6 +35,7 @@ interface Props {
   canRedo?: boolean;
   onUndo?: () => void;
   onRedo?: () => void;
+  onDeleteSelected?: () => void;
 }
 
 export const BalloonCanvas: React.FC<Props> = ({
@@ -50,6 +52,7 @@ export const BalloonCanvas: React.FC<Props> = ({
   canRedo = false,
   onUndo,
   onRedo,
+  onDeleteSelected,
 }) => {
   const [zoom, setZoom] = useState(1);
   const [addMode, setAddMode] = useState(false);
@@ -284,6 +287,18 @@ export const BalloonCanvas: React.FC<Props> = ({
                   Redo
                 </button>
               )}
+              {onDeleteSelected && (
+                <button
+                  type="button"
+                  disabled={!selectedId}
+                  onClick={onDeleteSelected}
+                  className="inline-flex items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:cursor-not-allowed disabled:opacity-40"
+                  title="Delete selected balloon & shift numbers up (Del / Backspace)"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => setShowBoxes((v) => !v)}
@@ -366,6 +381,16 @@ export const BalloonCanvas: React.FC<Props> = ({
                   title="Redo (Ctrl+Y / ⌘⇧Z)"
                 >
                   <Redo2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+              {onDeleteSelected && selectedId && (
+                <button
+                  type="button"
+                  onClick={onDeleteSelected}
+                  className="inline-flex items-center justify-center rounded-md border border-red-200 bg-red-50 p-1 text-red-700"
+                  title="Delete selected balloon (Del / Backspace)"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
                 </button>
               )}
               <button
