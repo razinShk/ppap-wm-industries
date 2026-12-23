@@ -19,6 +19,7 @@ import type {
   FmeaLibraryItem,
   InstrumentItem,
   PfmeaRow,
+  PlantSettings,
   ProcessFlowStep,
   ToolingLibraryItem,
 } from '../types';
@@ -34,6 +35,7 @@ interface Props {
   steps: ProcessFlowStep[];
   balloons: BalloonItem[];
   instruments?: InstrumentItem[];
+  plantSettings?: PlantSettings | null;
   fmeaLibrary: FmeaLibraryItem[];
   toolingLibrary: ToolingLibraryItem[];
   pfmeaRows: PfmeaRow[];
@@ -51,6 +53,7 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
   steps,
   balloons,
   instruments = [],
+  plantSettings = null,
   fmeaLibrary,
   toolingLibrary,
   pfmeaRows,
@@ -113,7 +116,7 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
       return;
     }
     const nextPfmea = generatePfmeaFromKnowledgeBase(steps, balloons, fmeaLibrary);
-    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header);
+    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header, plantSettings);
     onChangePfmea(nextPfmea);
     onChangeControlPlan(nextCp);
     onToast(`Generated ${nextPfmea.length} PFMEA rows & ${nextCp.length} Control Plan rows ($0 instant)!`);
@@ -124,7 +127,7 @@ export const PfmeaControlPlanPanel: React.FC<Props> = ({
       onError('Load or create a Process Flow in Step 2 first.');
       return;
     }
-    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header);
+    const nextCp = generateControlPlanFromKnowledgeBase(steps, balloons, toolingLibrary, header, plantSettings);
     onChangeControlPlan(nextCp);
     onToast(`Rebuilt ${nextCp.length} Control Plan rows from active PFD & mapped balloons!`);
   }

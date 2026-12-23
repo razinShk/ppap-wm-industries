@@ -521,10 +521,15 @@ export async function exportDimensionalResultExcel(
   ws.mergeCells('H9:H11');
   ws.getCell('H9').value = 'CTQ';
 
+  const isWmExport = !extras?.plantSettings?.company_key || extras.plantSettings.company_key === 'wm_industries';
+  const customerShortLabel = isWmExport
+    ? 'Hidromas'
+    : (header.customerName || extras?.plantSettings?.default_customer || 'Customer').split(/\s+/)[0] || 'Customer';
+
   ws.mergeCells('I9:M9');
   ws.getCell('I9').value = 'Supplier observation';
   ws.mergeCells('N9:R9');
-  ws.getCell('N9').value = 'Hidromas observation';
+  ws.getCell('N9').value = `${customerShortLabel} observation`;
   ws.mergeCells('S9:S11');
   ws.getCell('S9').value = 'Remarks';
 
@@ -632,7 +637,7 @@ export async function exportDimensionalResultExcel(
   ws.mergeCells(currentRow, 2, currentRow, 8);
   ws.getCell(currentRow, 2).value = 'Supplier Remarks:';
   ws.mergeCells(currentRow, 9, currentRow, 19);
-  ws.getCell(currentRow, 9).value = 'Hidromas Remarks:';
+  ws.getCell(currentRow, 9).value = `${customerShortLabel} Remarks:`;
   styleCell(ws.getCell(currentRow, 2), { bold: true, align: 'left' });
   styleCell(ws.getCell(currentRow, 9), { bold: true, align: 'left' });
   for (let c = 2; c <= 19; c++) ws.getCell(currentRow, c).border = THIN_BORDER;
@@ -642,7 +647,7 @@ export async function exportDimensionalResultExcel(
   ws.mergeCells(currentRow, 2, currentRow, 8);
   ws.getCell(currentRow, 2).value = `Inspected By (Supplier): ${extras?.plantSettings?.prepared_by || 'Mr. Rakesh'}`;
   ws.mergeCells(currentRow, 9, currentRow, 14);
-  ws.getCell(currentRow, 9).value = 'Inspected By (Hidromas): ______________________';
+  ws.getCell(currentRow, 9).value = `Inspected By (${customerShortLabel}): ______________________`;
   ws.mergeCells(currentRow, 15, currentRow, 19);
   ws.getCell(currentRow, 15).value = `Approved By: ${extras?.plantSettings?.approved_by || 'Mr. Vinayak Aute'}`;
   styleCell(ws.getCell(currentRow, 2), { bold: true, align: 'left', border: false });

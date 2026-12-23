@@ -10,10 +10,13 @@ import {
   CheckCircle2,
   AlertTriangle,
   XCircle,
+  SlidersHorizontal,
 } from 'lucide-react';
 import type {
+  ControlPlanConfig,
   FmeaLibraryItem,
   InstrumentItem,
+  MachineWorkCenter,
   PlantSettings,
   ToolingLibraryItem,
 } from '../types';
@@ -28,6 +31,8 @@ import {
 } from '../lib/supabase';
 
 interface Props {
+  companyKey: string;
+  isWmProfile: boolean;
   settings: PlantSettings | null;
   instruments: InstrumentItem[];
   fmeaLibrary: FmeaLibraryItem[];
@@ -63,18 +68,10 @@ function calibrationStatus(dueDate?: string): {
   return { label: 'Valid', cls: 'bg-emerald-100 text-emerald-800', expired: false };
 }
 
-export const KnowledgeBasePanel: React.FC<Props> = ({
-  settings,
-  instruments,
-  fmeaLibrary,
-  toolingLibrary,
-  onRefresh,
-  onToast,
-  onError,
-}) => {
-  const [subTab, setSubTab] = useState<'instruments' | 'fmea' | 'tooling' | 'plant'>('instruments');
-  const [localSettings, setLocalSettings] = useState<PlantSettings>(
-    settings || {
+function createDefaultSettings(companyKey: string, isWmProfile: boolean): PlantSettings {
+  if (isWmProfile) {
+    return {
+      company_key: companyKey,
       supplier_name: 'WM Industries',
       supplier_code: 'WMI',
       supplier_address: 'Gat No-74/75 Jyotibanagar, Talwade, Pune-411062',
@@ -91,16 +88,93 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
       lab_nabl: true,
       default_customer: 'Galipoglu Hidromas India Mfg Pvt Ltd.',
       customer_address: 'Eighth Avenue DTA World City, Dist-Chengalpattu, Chennai-603004, India',
-    }
+      control_plan_config: {},
+    };
+  }
+  return {
+    company_key: companyKey,
+    supplier_name: '',
+    supplier_code: '',
+    supplier_address: '',
+    supplier_city: '',
+    supplier_postal: '',
+    supplier_country: '',
+    prepared_by: '',
+    approved_by: '',
+    approver_title: 'Quality Head',
+    approver_phone: '',
+    core_team: '',
+    lab_name: '',
+    lab_scope: '',
+    lab_nabl: true,
+    default_customer: '',
+    customer_address: '',
+    control_plan_config: {
+      docFormNo: 'QA-CP-01',
+      machines: [],
+      samplingRules: {
+        ctqSampleSize: '1/Hr',
+        ctqControlMethod: 'In-Process Inspection Report / SPC',
+        standardSampleSize: 'First piece',
+        standardControlMethod: 'First-Piece Setup Inspection Report',
+        incomingSampleSize: 'As per Sampling Plan',
+        incomingControlMethod: 'Inward Inspection Report & MTC Verification',
+        outsourcedSampleSize: '1 per Lot',
+        outsourcedControlMethod: 'Supplier Test Certificate Review',
+        finalSampleSize: '5 pcs / Lot',
+        finalControlMethod: 'Pre-Dispatch Inspection Report',
+      },
+      reactionPlans: {
+        defaultMachining: 'Stop machine, adjust tool offset / replace insert, and re-verify',
+        ctqOutOfSpec: 'Segregate batch to Red Bin, inform QA/Supervisor, adjust offset, 100% check back to last good part',
+        incomingNg: 'Hold lot, inform QA Head, and raise Supplier NC',
+        outsourcedNg: 'Quarantine lot, verify supplier test report, and re-test',
+        markingNg: 'Re-mark / re-etch and verify legibility',
+        finalNg: 'Segregate non-conforming lot and raise NC / CAPA',
+        storageNg: 'Re-clean, apply rust preventive oil, and re-pack',
+      },
+      specialCharLegend: {
+        cLabel: 'Critical (C)',
+        sLabel: 'Safety (S)',
+        fLabel: 'Form-Fit-Function (F)',
+        scLabel: 'Significant (SC)',
+        requireSpcForCtq: true,
+      },
+    },
+  };
+}
+
+export const KnowledgeBasePanel: React.FC<Props> = ({
+  companyKey,
+  isWmProfile,
+  settings,
+  instruments,
+  fmeaLibrary,
+  toolingLibrary,
+  onRefresh,
+  onToast,
+  onError,
+}) => {
+  const [subTab, setSubTab] = useState<'cp_engine' | 'instruments' | 'fmea' | 'tooling' | 'plant'>(
+    isWmProfile ? 'instruments' : 'cp_engine'
+  );
+  const [localSettings, setLocalSettings] = useState<PlantSettings>(
+    settings || createDefaultSettings(companyKey, isWmProfile)
   );
   const [savingPlant, setSavingPlant] = useState(false);
 
-  // Sync local form whenever Supabase plantSettings finishes loading or refreshes
+  const [newMachine, setNewMachine] = useState<Omit<MachineWorkCenter, 'id'>>({
+    machineName: '',
+    operationKeywords: '',
+    fixtureLocator: '',
+    defaultControlMethod: '',
+    defaultReactionPlan: '',
+  });
+
+  // Sync local form whenever Supabase plantSettings finishes loading or company profile changes
   useEffect(() => {
-    if (settings) {
-      setLocalSettings(settings);
-    }
-  }, [settings]);
+    setLocalSettings(settings || createDefaultSettings(companyKey, isWmProfile));
+  }, [settings, companyKey, isWmProfile]);
 
   // Quick-add states
   const [newInst, setNewInst] = useState({
@@ -152,11 +226,14 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
     e.preventDefault();
     if (!newInst.instrument_name || !newInst.instrument_id) return;
     try {
-      await addInstrument({
-        ...newInst,
-        calibration_date: newInst.calibration_date || new Date().toISOString().slice(0, 10),
-        due_date: newInst.due_date || new Date().toISOString().slice(0, 10),
-      });
+      await addInstrument(
+        {
+          ...newInst,
+          calibration_date: newInst.calibration_date || new Date().toISOString().slice(0, 10),
+          due_date: newInst.due_date || new Date().toISOString().slice(0, 10),
+        },
+        companyKey
+      );
       setNewInst({
         instrument_name: '',
         range_spec: '',
@@ -177,7 +254,7 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
     e.preventDefault();
     if (!newFmea.process_step || !newFmea.failure_mode) return;
     try {
-      await addFmeaEntry(newFmea);
+      await addFmeaEntry(newFmea, companyKey);
       setNewFmea({ ...newFmea, process_step: '', failure_mode: '', effect_next: '' });
       await onRefresh();
       onToast('FMEA entry added to Plant Library!');
@@ -190,7 +267,7 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
     e.preventDefault();
     if (!newTool.operation_name || !newTool.tooling_insert) return;
     try {
-      await addToolingEntry(newTool);
+      await addToolingEntry(newTool, companyKey);
       setNewTool({ ...newTool, operation_name: '', characteristic_type: '', tooling_insert: '' });
       await onRefresh();
       onToast('Tooling profile added!');
@@ -199,15 +276,46 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
     }
   }
 
+  function updateCpConfig(patch: Partial<ControlPlanConfig>) {
+    setLocalSettings((prev) => ({
+      ...prev,
+      control_plan_config: {
+        ...(prev.control_plan_config || {}),
+        ...patch,
+      },
+    }));
+  }
+
+  function handleAddMachine(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newMachine.machineName.trim() || !newMachine.operationKeywords.trim()) return;
+    const existing = localSettings.control_plan_config?.machines || [];
+    updateCpConfig({
+      machines: [...existing, { ...newMachine, id: crypto.randomUUID() }],
+    });
+    setNewMachine({
+      machineName: '',
+      operationKeywords: '',
+      fixtureLocator: '',
+      defaultControlMethod: '',
+      defaultReactionPlan: '',
+    });
+  }
+
+  function handleDeleteMachine(id: string) {
+    const existing = localSettings.control_plan_config?.machines || [];
+    updateCpConfig({ machines: existing.filter((m) => m.id !== id) });
+  }
+
   async function handleSavePlant() {
     setSavingPlant(true);
     try {
-      const saved = await savePlantSettings(localSettings);
+      const saved = await savePlantSettings({ ...localSettings, company_key: companyKey }, companyKey);
       setLocalSettings(saved);
       await onRefresh();
-      onToast('Plant & NABL Lab Profile saved — will appear in all exported Excel sheets!');
+      onToast('Company Profile & Control Plan Engine saved!');
     } catch (err: any) {
-      onError(err?.message || 'Failed to save Plant Profile');
+      onError(err?.message || 'Failed to save Company Profile');
     } finally {
       setSavingPlant(false);
     }
@@ -218,6 +326,18 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
       {/* Sub-Tabs Header */}
       <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs">
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSubTab('cp_engine')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition ${
+              subTab === 'cp_engine'
+                ? 'bg-emerald-600 text-white'
+                : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Control Plan Engine ({localSettings.control_plan_config?.machines?.length || 0} machines)
+          </button>
           <button
             type="button"
             onClick={() => setSubTab('instruments')}
@@ -274,12 +394,268 @@ export const KnowledgeBasePanel: React.FC<Props> = ({
         </div>
 
         <span className="text-xs text-slate-500">
-          Seeded from your 10 WM Industries PPAPs · Synced live with Supabase
+          {isWmProfile
+            ? 'WM Industries Profile · Synced live with Supabase'
+            : `Company Profile: ${localSettings.supplier_name || companyKey.replace(/^user:/, '')} · Isolated KB`}
         </span>
       </div>
 
       {/* Main Content Card */}
       <div className="min-h-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-4 shadow-xs">
+        {subTab === 'cp_engine' && (
+          <div className="mx-auto max-w-5xl space-y-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  Control Plan Engine Configuration
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-600">
+                  Define your company&apos;s machines/work centers, sampling rules, control methods, and reaction plans once. Every PPAP generated for this profile uses these rules automatically.
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={savingPlant}
+                onClick={handleSavePlant}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingPlant ? 'Saving…' : 'Save Control Plan Engine'}
+              </button>
+            </div>
+
+            {/* 1. Machines & Work Centers */}
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                  1. Machines &amp; Work Centers
+                </h4>
+                <p className="text-[11px] text-slate-500">
+                  Map PFD operation keywords (comma-separated, e.g. <code>turning, facing, threading</code>) to your actual shop-floor machine, fixture/locator, and default control method.
+                </p>
+              </div>
+
+              <form onSubmit={handleAddMachine} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-3 md:grid-cols-6">
+                <input
+                  value={newMachine.machineName}
+                  onChange={(e) => setNewMachine({ ...newMachine, machineName: e.target.value })}
+                  placeholder="Machine / Work Center *"
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  required
+                />
+                <input
+                  value={newMachine.operationKeywords}
+                  onChange={(e) => setNewMachine({ ...newMachine, operationKeywords: e.target.value })}
+                  placeholder="PFD Keywords (e.g. turning, bore) *"
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                  required
+                />
+                <input
+                  value={newMachine.fixtureLocator}
+                  onChange={(e) => setNewMachine({ ...newMachine, fixtureLocator: e.target.value })}
+                  placeholder="Fixture / Locator"
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  value={newMachine.defaultControlMethod}
+                  onChange={(e) => setNewMachine({ ...newMachine, defaultControlMethod: e.target.value })}
+                  placeholder="Default Control Method"
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <input
+                  value={newMachine.defaultReactionPlan}
+                  onChange={(e) => setNewMachine({ ...newMachine, defaultReactionPlan: e.target.value })}
+                  placeholder="Default Reaction Plan"
+                  className="rounded border border-slate-200 bg-white px-2.5 py-1.5 text-xs"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Machine
+                </button>
+              </form>
+
+              {(localSettings.control_plan_config?.machines || []).length === 0 ? (
+                <p className="text-xs italic text-slate-400">
+                  No custom machines added yet. Add machines above, or the Control Plan will use the machine names from your uploaded PFD.
+                </p>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase text-slate-600">
+                        <th className="px-2.5 py-2">Machine / Work Center</th>
+                        <th className="px-2.5 py-2">PFD Keywords</th>
+                        <th className="px-2.5 py-2">Fixture / Locator</th>
+                        <th className="px-2.5 py-2">Control Method</th>
+                        <th className="px-2.5 py-2">Reaction Plan</th>
+                        <th className="px-2.5 py-2 text-center">Del</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(localSettings.control_plan_config?.machines || []).map((m) => (
+                        <tr key={m.id} className="border-b border-slate-100">
+                          <td className="px-2.5 py-2 font-semibold text-slate-800">{m.machineName}</td>
+                          <td className="px-2.5 py-2 text-slate-600">{m.operationKeywords}</td>
+                          <td className="px-2.5 py-2 text-slate-600">{m.fixtureLocator || '—'}</td>
+                          <td className="px-2.5 py-2 text-slate-600">{m.defaultControlMethod || '—'}</td>
+                          <td className="px-2.5 py-2 text-slate-600">{m.defaultReactionPlan || '—'}</td>
+                          <td className="px-2.5 py-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteMachine(m.id)}
+                              className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                              title="Remove machine"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* 2. Sampling Size & Control Method Rules */}
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                2. Sampling Size &amp; Control Method Rules
+              </h4>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {[
+                  ['CTQ / Critical Sample Size', 'ctqSampleSize', 'e.g. 1/Hr or 5 pcs/shift'],
+                  ['CTQ / Critical Control Method', 'ctqControlMethod', 'e.g. In-Process Inspection Report (Y) / SPC'],
+                  ['Standard Characteristic Sample Size', 'standardSampleSize', 'e.g. First piece'],
+                  ['Standard Characteristic Control Method', 'standardControlMethod', 'e.g. First-Piece Setup Inspection Report'],
+                  ['Incoming Inspection Sample Size', 'incomingSampleSize', 'e.g. As per SP or AQL 1.0'],
+                  ['Incoming Control Method', 'incomingControlMethod', 'e.g. Inward Inspection Report & MTC'],
+                  ['Outsourced / Heat Treat Sample Size', 'outsourcedSampleSize', 'e.g. 1 per Lot'],
+                  ['Outsourced Control Method', 'outsourcedControlMethod', 'e.g. Hardness Report & 3.1 Certificate'],
+                  ['Final / PDI Sample Size', 'finalSampleSize', 'e.g. 5 pcs / Lot'],
+                  ['Final / PDI Control Method', 'finalControlMethod', 'e.g. Pre-Dispatch Inspection Report'],
+                ].map(([label, key, placeholder]) => (
+                  <label key={key} className="block text-xs">
+                    <span className="font-semibold text-slate-600">{label}</span>
+                    <input
+                      value={(localSettings.control_plan_config?.samplingRules as any)?.[key] || ''}
+                      onChange={(e) =>
+                        updateCpConfig({
+                          samplingRules: {
+                            ...(localSettings.control_plan_config?.samplingRules || {}),
+                            [key]: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder={placeholder}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* 3. Reaction Plan Standards */}
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                3. Reaction Plan Standards
+              </h4>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {[
+                  ['Default Machining Reaction Plan', 'defaultMachining', 'Stop machine, adjust offset / replace tool, re-verify'],
+                  ['CTQ Out-of-Spec Reaction Plan', 'ctqOutOfSpec', 'Segregate to Red Bin, inform QA, 100% check back to last good part'],
+                  ['Incoming / Inward NG Reaction Plan', 'incomingNg', 'Hold lot, inform QA Head, raise Supplier NC'],
+                  ['Outsourced / Heat Treat NG Reaction Plan', 'outsourcedNg', 'Quarantine lot, verify certificate, re-test'],
+                  ['Marking / Identification NG', 'markingNg', 'Re-mark and verify legibility'],
+                  ['Final / PDI NG Reaction Plan', 'finalNg', 'Segregate non-conforming lot and raise NC / CAPA'],
+                ].map(([label, key, placeholder]) => (
+                  <label key={key} className="block text-xs">
+                    <span className="font-semibold text-slate-600">{label}</span>
+                    <input
+                      value={(localSettings.control_plan_config?.reactionPlans as any)?.[key] || ''}
+                      onChange={(e) =>
+                        updateCpConfig({
+                          reactionPlans: {
+                            ...(localSettings.control_plan_config?.reactionPlans || {}),
+                            [key]: e.target.value,
+                          },
+                        })
+                      }
+                      placeholder={placeholder}
+                      className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            {/* 4. Document Form & Special Characteristic Legend */}
+            <div className="space-y-3 rounded-xl border border-slate-200 p-4">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800">
+                4. Document Form &amp; Special Characteristics Legend
+              </h4>
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-600">Document / Form Number</span>
+                  <input
+                    value={localSettings.control_plan_config?.docFormNo || ''}
+                    onChange={(e) => updateCpConfig({ docFormNo: e.target.value })}
+                    placeholder="e.g. QA-CP-01"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-600">Critical Symbol Label (C)</span>
+                  <input
+                    value={localSettings.control_plan_config?.specialCharLegend?.cLabel || ''}
+                    onChange={(e) =>
+                      updateCpConfig({
+                        specialCharLegend: {
+                          ...(localSettings.control_plan_config?.specialCharLegend || {}),
+                          cLabel: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="Critical (C)"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                  />
+                </label>
+                <label className="block text-xs">
+                  <span className="font-semibold text-slate-600">Safety Symbol Label (S)</span>
+                  <input
+                    value={localSettings.control_plan_config?.specialCharLegend?.sLabel || ''}
+                    onChange={(e) =>
+                      updateCpConfig({
+                        specialCharLegend: {
+                          ...(localSettings.control_plan_config?.specialCharLegend || {}),
+                          sLabel: e.target.value,
+                        },
+                      })
+                    }
+                    placeholder="Safety (S)"
+                    className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-1.5 text-slate-800"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={savingPlant}
+                onClick={handleSavePlant}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {savingPlant ? 'Saving…' : 'Save Control Plan Engine'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {subTab === 'instruments' && (
           <div className="space-y-4">
             <form

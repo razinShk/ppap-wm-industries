@@ -66,7 +66,9 @@ import {
   fetchPlantKnowledgeBase,
   generatePfmeaWithAI,
   mapBalloonsToOpsAI,
+  resolveCompanyKeyForEmail,
   saveDrawingToSupabase,
+  WM_COMPANY_KEY,
   type BalloonOpMappingResult,
 } from './lib/supabase';
 import {
@@ -207,7 +209,10 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<'auto_ppap' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
   const { user: clerkUser } = useUser();
-  const isAdmin = isAdminEmail(clerkUser?.primaryEmailAddress?.emailAddress);
+  const userEmail = clerkUser?.primaryEmailAddress?.emailAddress || '';
+  const isAdmin = isAdminEmail(userEmail);
+  const companyKey = resolveCompanyKeyForEmail(userEmail);
+  const isWmProfile = companyKey === WM_COMPANY_KEY;
   const tabStartRef = useRef<{ tab: string; enteredAt: number }>({
     tab: 'drawing',
     enteredAt: Date.now(),
@@ -246,7 +251,7 @@ export default function App() {
   function syncDownstreamFromBalloons(nextBalloons: BalloonItem[], syncCp: boolean) {
     if (syncCp && processSteps.length > 0 && controlPlanRows.length > 0) {
       setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header, plantSettings)
       );
     }
     setSpc((prev) => ({
@@ -430,9 +435,9 @@ export default function App() {
   const [toolingLibrary, setToolingLibrary] = useState<ToolingLibraryItem[]>([]);
   const [pfdTemplates, setPfdTemplates] = useState<ProcessFlowTemplate[]>([]);
 
-  async function refreshKnowledgeBase() {
+  async function refreshKnowledgeBase(targetKey = companyKey) {
     try {
-      const kb = await fetchPlantKnowledgeBase();
+      const kb = await fetchPlantKnowledgeBase(targetKey);
       setPlantSettings(kb.settings);
       setInstruments(kb.instruments);
       setFmeaLibrary(kb.fmeaLibrary);
@@ -444,8 +449,8 @@ export default function App() {
   }
 
   useEffect(() => {
-    refreshKnowledgeBase();
-  }, []);
+    refreshKnowledgeBase(companyKey);
+  }, [companyKey]);
 
   // Auto-save working session to localStorage so refresh never loses data
   useEffect(() => {
@@ -716,7 +721,7 @@ export default function App() {
       setPfmeaRows([]);
       setControlPlanRows(
         processSteps.length > 0
-          ? generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, mergedHeader)
+          ? generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, mergedHeader, plantSettings)
           : []
       );
       setDemoEvents((ev) => ({ ...ev, autoBalloonRunCount: ev.autoBalloonRunCount + 1 }));
@@ -949,7 +954,7 @@ export default function App() {
     setBalloons(nextBalloons);
     if (processSteps.length > 0) {
       setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header, plantSettings)
       );
     }
   }
@@ -1008,7 +1013,7 @@ export default function App() {
     // Always keep Control Plan 1-to-1 synced with the active PFD
     setControlPlanRows(
       nextSteps.length > 0
-        ? generateControlPlanFromKnowledgeBase(nextSteps, syncedBalloons, toolingLibrary, header)
+        ? generateControlPlanFromKnowledgeBase(nextSteps, syncedBalloons, toolingLibrary, header, plantSettings)
         : []
     );
     // If PFMEA had operations from a different PFD, clear stale PFMEA rows
@@ -1025,7 +1030,7 @@ export default function App() {
     setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
     if (processSteps.length > 0) {
       setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header, plantSettings)
       );
     }
   }
@@ -1178,7 +1183,7 @@ export default function App() {
     setDemoEvents((ev) => ({ ...ev, autoMapRunCount: ev.autoMapRunCount + 1 }));
     if (processSteps.length > 0) {
       setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header)
+        generateControlPlanFromKnowledgeBase(processSteps, nextBalloons, toolingLibrary, header, plantSettings)
       );
     }
   }
@@ -1373,7 +1378,7 @@ export default function App() {
         setPfmeaRows(aiRows);
         if (!isControlPlanSyncedWithPfd(controlPlanRows, processSteps)) {
           setControlPlanRows(
-            generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
+            generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header, plantSettings)
           );
         }
         showToast(`AI tailored ${aiRows.length} part-specific PFMEA rows!`);
@@ -1397,7 +1402,7 @@ export default function App() {
     if (processSteps.length > 0) {
       // Always refresh Control Plan from active PFD + mapped balloons on Sync All Sheets
       setControlPlanRows(
-        generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
+        generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header, plantSettings)
       );
     }
     setPackaging(createDefaultPackaging(header, balloons));
@@ -1514,7 +1519,8 @@ export default function App() {
       extractedSteps,
       mappedBalloons,
       toolingLibrary,
-      mergedHeader
+      mergedHeader,
+      plantSettings
     );
     setControlPlanRows(nextCp);
 
@@ -1580,7 +1586,7 @@ export default function App() {
         : pfmeaRows;
     const effectiveCp =
       (forceComplete || controlPlanRows.length > 0) && !cpMatchesPfd && processSteps.length > 0
-        ? generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header)
+        ? generateControlPlanFromKnowledgeBase(processSteps, balloons, toolingLibrary, header, plantSettings)
         : controlPlanRows;
 
     if (forceComplete && effectivePfmea !== pfmeaRows) setPfmeaRows(effectivePfmea);
@@ -2382,6 +2388,7 @@ export default function App() {
             steps={processSteps}
             balloons={balloons}
             instruments={instruments}
+            plantSettings={plantSettings}
             fmeaLibrary={fmeaLibrary}
             toolingLibrary={toolingLibrary}
             pfmeaRows={pfmeaRows}
@@ -2433,11 +2440,13 @@ export default function App() {
       {activeTab === 'kb' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <KnowledgeBasePanel
+            companyKey={companyKey}
+            isWmProfile={isWmProfile}
             settings={plantSettings}
             instruments={instruments}
             fmeaLibrary={fmeaLibrary}
             toolingLibrary={toolingLibrary}
-            onRefresh={refreshKnowledgeBase}
+            onRefresh={() => refreshKnowledgeBase(companyKey)}
             onToast={showToast}
             onError={(msg) => setErrorMsg(msg)}
           />

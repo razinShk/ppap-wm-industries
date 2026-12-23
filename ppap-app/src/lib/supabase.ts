@@ -424,24 +424,41 @@ export async function mapBalloonsToOpsAI(
   }
 }
 
-export async function fetchPlantKnowledgeBase(): Promise<{
+export const WM_COMPANY_KEY = 'wm_industries';
+
+export function resolveCompanyKeyForEmail(email?: string | null): string {
+  const norm = (email || '').trim().toLowerCase();
+  if (!norm || norm === 'razinshk3133@gmail.com' || norm === 'razinshaikh3133@gmail.com') {
+    return WM_COMPANY_KEY;
+  }
+  return `user:${norm}`;
+}
+
+export async function fetchPlantKnowledgeBase(companyKey: string = WM_COMPANY_KEY): Promise<{
   settings: PlantSettings | null;
   instruments: InstrumentItem[];
   fmeaLibrary: FmeaLibraryItem[];
   toolingLibrary: ToolingLibraryItem[];
   pfdTemplates: ProcessFlowTemplate[];
 }> {
+  const key = companyKey || WM_COMPANY_KEY;
   const [settingsRes, instRes, fmeaRes, toolRes, pfdRes] = await Promise.all([
     supabase
       .from('ppap_plant_settings')
       .select('*')
+      .eq('company_key', key)
       .order('updated_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
-    supabase.from('ppap_instruments').select('*').order('instrument_name'),
-    supabase.from('ppap_fmea_library').select('*').order('process_step'),
-    supabase.from('ppap_tooling_library').select('*').order('operation_name'),
-    supabase.from('ppap_process_flows').select('*').eq('is_template', true).order('template_name'),
+    supabase.from('ppap_instruments').select('*').eq('company_key', key).order('instrument_name'),
+    supabase.from('ppap_fmea_library').select('*').eq('company_key', key).order('process_step'),
+    supabase.from('ppap_tooling_library').select('*').eq('company_key', key).order('operation_name'),
+    supabase
+      .from('ppap_process_flows')
+      .select('*')
+      .eq('company_key', key)
+      .eq('is_template', true)
+      .order('template_name'),
   ]);
   return {
     settings: (settingsRes.data as PlantSettings) || null,
@@ -452,13 +469,17 @@ export async function fetchPlantKnowledgeBase(): Promise<{
   };
 }
 
-export async function savePlantSettings(settings: PlantSettings): Promise<PlantSettings> {
-  // Always update the existing singleton row if one exists (prevents stale duplicate rows)
+export async function savePlantSettings(
+  settings: PlantSettings,
+  companyKey: string = WM_COMPANY_KEY
+): Promise<PlantSettings> {
+  const key = settings.company_key || companyKey || WM_COMPANY_KEY;
   let targetId = settings.id;
   if (!targetId) {
     const { data: existing } = await supabase
       .from('ppap_plant_settings')
       .select('id')
+      .eq('company_key', key)
       .order('updated_at', { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -466,6 +487,7 @@ export async function savePlantSettings(settings: PlantSettings): Promise<PlantS
   }
 
   const payload = {
+    company_key: key,
     supplier_name: settings.supplier_name,
     supplier_code: settings.supplier_code,
     supplier_address: settings.supplier_address,
@@ -482,6 +504,7 @@ export async function savePlantSettings(settings: PlantSettings): Promise<PlantS
     lab_nabl: settings.lab_nabl,
     default_customer: settings.default_customer,
     customer_address: settings.customer_address,
+    control_plan_config: settings.control_plan_config || {},
     updated_at: new Date().toISOString(),
   };
 
@@ -504,10 +527,13 @@ export async function savePlantSettings(settings: PlantSettings): Promise<PlantS
   return data as PlantSettings;
 }
 
-export async function addInstrument(item: Omit<InstrumentItem, 'id'>): Promise<InstrumentItem> {
+export async function addInstrument(
+  item: Omit<InstrumentItem, 'id'>,
+  companyKey: string = WM_COMPANY_KEY
+): Promise<InstrumentItem> {
   const { data, error } = await supabase
     .from('ppap_instruments')
-    .insert(item)
+    .insert({ ...item, company_key: item.company_key || companyKey || WM_COMPANY_KEY })
     .select('*')
     .single();
   if (error) throw error;
@@ -519,10 +545,13 @@ export async function deleteInstrument(id: string) {
   if (error) throw error;
 }
 
-export async function addFmeaEntry(item: Omit<FmeaLibraryItem, 'id'>): Promise<FmeaLibraryItem> {
+export async function addFmeaEntry(
+  item: Omit<FmeaLibraryItem, 'id'>,
+  companyKey: string = WM_COMPANY_KEY
+): Promise<FmeaLibraryItem> {
   const { data, error } = await supabase
     .from('ppap_fmea_library')
-    .insert(item)
+    .insert({ ...item, company_key: item.company_key || companyKey || WM_COMPANY_KEY })
     .select('*')
     .single();
   if (error) throw error;
@@ -534,10 +563,13 @@ export async function deleteFmeaEntry(id: string) {
   if (error) throw error;
 }
 
-export async function addToolingEntry(item: Omit<ToolingLibraryItem, 'id'>): Promise<ToolingLibraryItem> {
+export async function addToolingEntry(
+  item: Omit<ToolingLibraryItem, 'id'>,
+  companyKey: string = WM_COMPANY_KEY
+): Promise<ToolingLibraryItem> {
   const { data, error } = await supabase
     .from('ppap_tooling_library')
-    .insert(item)
+    .insert({ ...item, company_key: item.company_key || companyKey || WM_COMPANY_KEY })
     .select('*')
     .single();
   if (error) throw error;

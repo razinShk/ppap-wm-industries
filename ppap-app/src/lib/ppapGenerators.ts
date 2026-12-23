@@ -1,9 +1,11 @@
 import type {
   BalloonItem,
+  ControlPlanConfig,
   ControlPlanRow,
   DrawingHeader,
   FmeaLibraryItem,
   InstrumentItem,
+  MachineWorkCenter,
   MsaStudyConfig,
   PackagingConfig,
   PfmeaRow,
@@ -823,12 +825,83 @@ function formatControlPlanSpec(b: BalloonItem, generalTolDistance?: number | nul
  * Deterministically cascades a complete WM Industries Control Plan from Process Flow + Mapped Balloons + Tooling Library.
  * Guarantees 100% 1-to-1 operation coverage with the PFD (zero PFD steps dropped).
  */
+function matchCompanyMachine(
+  step: ProcessFlowStep,
+  machines?: MachineWorkCenter[]
+): MachineWorkCenter | null {
+  if (!machines || machines.length === 0) return null;
+  const hay = `${step.operation || ''} ${step.machine || ''}`.toLowerCase();
+  for (const m of machines) {
+    const kws = (m.operationKeywords || '')
+      .split(/[,;|]+/)
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    if (kws.length > 0 && kws.some((kw) => hay.includes(kw))) {
+      return m;
+    }
+  }
+  return null;
+}
+
+function matchCustomCompanyTooling(
+  step: ProcessFlowStep,
+  balloon: BalloonItem | null,
+  library: ToolingLibraryItem[]
+): {
+  toolingInsert: string;
+  cuttingSpeedRpm: string;
+  feedMmRev: string;
+  insertChangeFreq: string;
+  evaluationTechnique?: string;
+  sampleSize?: string;
+  controlMethod: string;
+  reactionPlan: string;
+} | null {
+  if (!library || library.length === 0) return null;
+  const opLow = (step.operation || '').toLowerCase();
+  const machLow = (step.machine || '').toLowerCase();
+  const paramLow = (balloon?.parameter || '').toLowerCase();
+  const fType = (balloon?.featureType || '').toLowerCase();
+
+  let best: ToolingLibraryItem | null = null;
+  let bestScore = 0;
+  for (const item of library) {
+    let score = 0;
+    const iOp = (item.operation_name || '').toLowerCase();
+    const iMach = (item.machine_name || '').toLowerCase();
+    const iChar = (item.characteristic_type || '').toLowerCase();
+    if (iOp && (opLow.includes(iOp) || iOp.includes(opLow))) score += 5;
+    if (iMach && (machLow.includes(iMach) || iMach.includes(machLow))) score += 3;
+    if (iChar && (paramLow.includes(iChar) || fType.includes(iChar))) score += 4;
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  if (!best || bestScore === 0) return null;
+  return {
+    toolingInsert: best.tooling_insert || 'Standard Tooling',
+    cuttingSpeedRpm: best.cutting_speed_rpm || 'N/A',
+    feedMmRev: best.feed_mm_rev || 'N/A',
+    insertChangeFreq: best.insert_change_freq || 'N/A',
+    evaluationTechnique: best.evaluation_technique || undefined,
+    sampleSize: best.sample_size || undefined,
+    controlMethod: best.control_method || '',
+    reactionPlan: best.reaction_plan || '',
+  };
+}
+
 export function generateControlPlanFromKnowledgeBase(
   steps: ProcessFlowStep[],
   balloons: BalloonItem[],
   toolingLibrary: ToolingLibraryItem[],
-  header?: DrawingHeader
+  header?: DrawingHeader,
+  plantSettings?: PlantSettings | null
 ): ControlPlanRow[] {
+  const isWmProfile = !plantSettings?.company_key || plantSettings.company_key === 'wm_industries';
+  const cpCfg: ControlPlanConfig = plantSettings?.control_plan_config || {};
+  const samplingCfg = cpCfg.samplingRules || {};
+  const reactionCfg = cpCfg.reactionPlans || {};
   const numbered = balloons.filter((b) => !b.isVisual);
   const rows: ControlPlanRow[] = [];
   const ctqList = numbered.filter((b) => b.ctq && b.ctq !== '-');
@@ -838,8 +911,26 @@ export function generateControlPlanFromKnowledgeBase(
     const opStr = String(step.step);
     const opDesc = (step.operation || '').replace(/\bfinesh\b/gi, 'Finish');
     const opLow = opDesc.toLowerCase();
-    const machineStation = normalizeMachineForStep(step);
-    const opReactionPlan = getOperationReactionPlan(step);
+    const matchedMachine = matchCompanyMachine(step, cpCfg.machines);
+    const machineStation = matchedMachine
+      ? matchedMachine.fixtureLocator?.trim()
+        ? `${matchedMachine.machineName} (${matchedMachine.fixtureLocator.trim()})`
+        : matchedMachine.machineName
+      : !isWmProfile && step.machine?.trim()
+        ? step.machine.trim()
+        : normalizeMachineForStep(step);
+    const baseOpReaction = getOperationReactionPlan(step);
+    const opReactionPlan = (() => {
+      if (matchedMachine?.defaultReactionPlan?.trim()) return matchedMachine.defaultReactionPlan.trim();
+      if (opLow.includes('incoming') || opLow.includes('inward')) return reactionCfg.incomingNg || baseOpReaction;
+      if (opLow.includes('hard') || opLow.includes('heat treat') || opLow.includes('outsource')) {
+        return reactionCfg.outsourcedNg || baseOpReaction;
+      }
+      if (opLow.includes('marking') || opLow.includes('etch')) return reactionCfg.markingNg || baseOpReaction;
+      if (opLow.includes('final') || opLow.includes('pdi') || opLow.includes('audit')) return reactionCfg.finalNg || baseOpReaction;
+      if (opLow.includes('storage') || opLow.includes('store') || opLow.includes('pack')) return reactionCfg.storageNg || baseOpReaction;
+      return reactionCfg.defaultMachining || baseOpReaction;
+    })();
     const stepBalloons = numbered
       .filter((b) => String(b.operationNo) === opStr)
       .sort((a, b) => {
@@ -876,7 +967,9 @@ export function generateControlPlanFromKnowledgeBase(
         }
         if (/symmetry/i.test(b.parameter)) coveredKeywords.add('symmetry');
 
-        const tool = matchToolingLibrary(step, b, toolingLibrary, usedToolsInOp);
+        const tool = isWmProfile
+          ? matchToolingLibrary(step, b, toolingLibrary, usedToolsInOp)
+          : matchCustomCompanyTooling(step, b, toolingLibrary);
         const tolSpan =
           b.minVal !== '-' && b.maxVal !== '-'
             ? Math.abs(parseFloat(b.maxVal) - parseFloat(b.minVal))
@@ -895,7 +988,7 @@ export function generateControlPlanFromKnowledgeBase(
           b.featureType === 'thread' ||
           (tolSpan !== null && Number.isFinite(tolSpan) && tolSpan <= 0.22);
 
-        let toolName = 'Standard Tooling';
+        let toolName = !isWmProfile && step.processChars?.trim() ? step.processChars.trim() : 'Standard Tooling';
         let rpm = 'N/A';
         let feed = 'N/A';
         let freq = 'N/A';
@@ -961,6 +1054,15 @@ export function generateControlPlanFromKnowledgeBase(
           evalTech = 'Outside Micrometer';
         }
 
+        const customToolEval: string | undefined =
+          !isWmProfile && tool && 'evaluationTechnique' in tool && typeof tool.evaluationTechnique === 'string'
+            ? tool.evaluationTechnique
+            : undefined;
+        const customToolSample: string | undefined =
+          !isWmProfile && tool && 'sampleSize' in tool && typeof tool.sampleSize === 'string'
+            ? tool.sampleSize
+            : undefined;
+
         rows.push({
           id: crypto.randomUUID(),
           opNo: opStr,
@@ -976,8 +1078,15 @@ export function generateControlPlanFromKnowledgeBase(
           cuttingSpeedRpm: rpm,
           feedMmRev: feed,
           insertChangeFreq: freq,
-          evaluationTechnique: evalTech,
-          sampleSize: isInitialIncoming || isMidRouteOutsourced ? 'As per SP' : useHourlyY ? '1/Hr' : 'First piece',
+          evaluationTechnique: customToolEval || evalTech,
+          sampleSize: isInitialIncoming
+            ? samplingCfg.incomingSampleSize || 'As per SP'
+            : isMidRouteOutsourced
+              ? samplingCfg.outsourcedSampleSize || 'As per SP'
+              : customToolSample ||
+                (useHourlyY
+                  ? samplingCfg.ctqSampleSize || '1/Hr'
+                  : samplingCfg.standardSampleSize || 'First piece'),
           responsibility:
             isInitialIncoming || isMidRouteOutsourced
               ? 'Quality Inspector'
@@ -985,14 +1094,19 @@ export function generateControlPlanFromKnowledgeBase(
                 ? 'Quality Inspector / Operator'
                 : 'Quality Inspector',
           controlMethod: isInitialIncoming
-            ? 'Work Instruction of Inward Inspection / Inward Inspection Report'
+            ? samplingCfg.incomingControlMethod || 'Work Instruction of Inward Inspection / Inward Inspection Report'
             : isMidRouteOutsourced
-              ? step.controlMethod || 'Hardness Test Report & Heat Treatment Certificate Review'
+              ? samplingCfg.outsourcedControlMethod || step.controlMethod || 'Hardness Test Report & Heat Treatment Certificate Review'
               : useHourlyY
-                ? 'In-Process Inspection Report (Y)'
-                : tool?.controlMethod || 'First-Piece Setup Inspection Report',
+                ? samplingCfg.ctqControlMethod || matchedMachine?.defaultControlMethod || 'In-Process Inspection Report (Y)'
+                : tool?.controlMethod ||
+                  matchedMachine?.defaultControlMethod ||
+                  samplingCfg.standardControlMethod ||
+                  'First-Piece Setup Inspection Report',
           reactionPlan: useHourlyY
-            ? tool?.reactionPlan || 'Segregate current batch to Red Bin, adjust tool offset / replace insert, and re-verify'
+            ? tool?.reactionPlan ||
+              reactionCfg.ctqOutOfSpec ||
+              'Segregate current batch to Red Bin, adjust tool offset / replace insert, and re-verify'
             : tool?.reactionPlan || opReactionPlan,
         });
       }

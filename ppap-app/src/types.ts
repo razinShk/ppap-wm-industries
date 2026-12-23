@@ -115,13 +115,61 @@ export interface ProcessFlowStep {
 
 export interface ProcessFlowTemplate {
   id: string;
+  company_key?: string;
   template_name: string;
   is_template: boolean;
   steps: Omit<ProcessFlowStep, 'id'>[];
 }
 
+export interface MachineWorkCenter {
+  id: string;
+  machineName: string;
+  operationKeywords: string;
+  fixtureLocator: string;
+  defaultControlMethod: string;
+  defaultReactionPlan: string;
+}
+
+export interface SamplingRuleSet {
+  ctqSampleSize: string;
+  ctqControlMethod: string;
+  standardSampleSize: string;
+  standardControlMethod: string;
+  incomingSampleSize: string;
+  incomingControlMethod: string;
+  outsourcedSampleSize: string;
+  outsourcedControlMethod: string;
+  finalSampleSize: string;
+  finalControlMethod: string;
+}
+
+export interface ReactionPlanRules {
+  defaultMachining: string;
+  ctqOutOfSpec: string;
+  incomingNg: string;
+  outsourcedNg: string;
+  markingNg: string;
+  finalNg: string;
+  storageNg: string;
+}
+
+export interface ControlPlanConfig {
+  docFormNo?: string;
+  machines?: MachineWorkCenter[];
+  samplingRules?: Partial<SamplingRuleSet>;
+  reactionPlans?: Partial<ReactionPlanRules>;
+  specialCharLegend?: {
+    cLabel?: string;
+    sLabel?: string;
+    fLabel?: string;
+    scLabel?: string;
+    requireSpcForCtq?: boolean;
+  };
+}
+
 export interface PlantSettings {
   id?: string;
+  company_key?: string;
   supplier_name: string;
   supplier_code: string;
   supplier_address: string;
@@ -138,10 +186,12 @@ export interface PlantSettings {
   lab_nabl: boolean;
   default_customer: string;
   customer_address: string;
+  control_plan_config?: ControlPlanConfig;
 }
 
 export interface InstrumentItem {
   id: string;
+  company_key?: string;
   instrument_name: string;
   range_spec: string;
   instrument_id: string;
@@ -154,6 +204,7 @@ export interface InstrumentItem {
 
 export interface FmeaLibraryItem {
   id: string;
+  company_key?: string;
   process_category: string;
   process_step: string;
   failure_mode: string;
@@ -174,6 +225,7 @@ export interface FmeaLibraryItem {
 
 export interface ToolingLibraryItem {
   id: string;
+  company_key?: string;
   operation_name: string;
   machine_name: string;
   characteristic_type: string;
