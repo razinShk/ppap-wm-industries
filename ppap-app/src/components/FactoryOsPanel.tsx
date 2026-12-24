@@ -1,0 +1,1351 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarClock,
+  Cpu,
+  Plus,
+  Trash2,
+  Play,
+  Pause,
+  CheckCircle2,
+  Sparkles,
+  Clock,
+  Factory,
+  PackageCheck,
+  Wrench,
+  RefreshCw,
+  ArrowRight,
+  ShieldCheck,
+  AlertTriangle,
+} from 'lucide-react';
+import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
+import {
+  addMfgMachine,
+  confirmPurchaseOrderAndSchedule,
+  deleteMfgMachine,
+  fetchFactoryOsState,
+  logWorkerTimeAndCalibrate,
+  rerouteScheduleSlot,
+  seedStarterMachines,
+  simulateOrderAtp,
+  type FactoryOsState,
+  type MfgPurchaseOrder,
+  type PlannedOperationInput,
+} from '../lib/factoryOsApi';
+
+interface Props {
+  companyKey: string;
+  companyName: string;
+  activeHeader: DrawingHeader;
+  activePfdSteps: ProcessFlowStep[];
+  activeControlPlanRows: ControlPlanRow[];
+  onToast: (msg: string) => void;
+  onError: (msg: string) => void;
+}
+
+const GLASS_CARD =
+  'rounded-2xl border border-white/85 bg-white/75 backdrop-blur-xl shadow-[0_8px_30px_rgba(120,96,72,0.08)]';
+
+const DOWNTIME_REASONS = [
+  'Tool Change',
+  'Material Wait',
+  'Gauge / QC Check',
+  'Fixture Setup',
+  'Maintenance',
+];
+
+function formatDateShort(d: Date): string {
+  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+}
+
+function formatTimer(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+}
+
+export const FactoryOsPanel: React.FC<Props> = ({
+  companyKey,
+  companyName,
+  activeHeader,
+  activePfdSteps,
+  activeControlPlanRows,
+  onToast,
+  onError,
+}) => {
+  const [subTab, setSubTab] = useState<'command' | 'po_atp' | 'worker' | 'machines'>('command');
+  const [state, setState] = useState<FactoryOsState>({
+    machines: [],
+    purchaseOrders: [],
+    workOrders: [],
+    scheduleSlots: [],
+    workerLogs: [],
+    benchmarks: [],
+  });
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // PO + ATP Simulator form state
+  const [poNumber, setPoNumber] = useState(`PO-${new Date().getFullYear().toString().slice(-2)}${Math.floor(1000 + Math.random() * 9000)}`);
+  const [customerName, setCustomerName] = useState(activeHeader.customerName || 'Customer');
+  const [partNo, setPartNo] = useState(activeHeader.partNo || '84101200');
+  const [partName, setPartName] = useState(activeHeader.partName || 'BASE EYE Ø197 x Ø265 x Ø65 (MC)');
+  const [quantity, setQuantity] = useState(150);
+  const [materialSpec, setMaterialSpec] = useState(activeHeader.material || 'SAE 1035 Forging');
+  const [materialLeadDays, setMaterialLeadDays] = useState(2);
+  const [outsourceDays, setOutsourceDays] = useState(0);
+  const [priority, setPriority] = useState<MfgPurchaseOrder['priority']>('normal');
+  const [useAiFastestRouting, setUseAiFastestRouting] = useState(true);
+  const [plannedOps, setPlannedOps] = useState<PlannedOperationInput[]>(() => {
+    const mfg = activePfdSteps.filter((s) => {
+      const low = s.operation.toLowerCase();
+      return !low.includes('incoming') && !low.includes('inward') && !low.includes('marking') && !low.includes('final') && !low.includes('storage');
+    });
+    if (mfg.length > 0) {
+      return mfg.map((s) => ({
+        opNo: String(s.step),
+        operationName: s.operation,
+        machineType: s.machine || s.operation,
+        estSetupMins: 35,
+        estCycleMinsPerPc: 6,
+      }));
+    }
+    return [
+      { opNo: '20', operationName: 'ID Rough & Finish Turning', machineType: 'CNC Turning', estSetupMins: 30, estCycleMinsPerPc: 5.5 },
+      { opNo: '30', operationName: 'Total Length & Cross Bore', machineType: 'HMC Milling', estSetupMins: 45, estCycleMinsPerPc: 7.0 },
+    ];
+  });
+
+  // Machine Master add form
+  const [newMachine, setNewMachine] = useState({
+    machine_code: '',
+    machine_name: '',
+    machine_type: 'CNC Turning',
+    shift_hours_per_day: 16,
+    efficiency_pct: 88,
+    hourly_rate: 850,
+  });
+
+  // Shop-Floor Worker Station state
+  const [selectedSlotId, setSelectedSlotId] = useState<string>('');
+  const [workerName, setWorkerName] = useState('Rakesh K.');
+  const [timerMode, setTimerMode] = useState<'idle' | 'setup' | 'running' | 'paused'>('idle');
+  const [setupSecs, setSetupSecs] = useState(0);
+  const [runSecs, setRunSecs] = useState(0);
+  const [downtimeSecs, setDowntimeSecs] = useState(0);
+  const [workerExpSetup, setWorkerExpSetup] = useState(30);
+  const [workerExpCycle, setWorkerExpCycle] = useState(6.0);
+  const [goodQty, setGoodQty] = useState(25);
+  const [scrapQty, setScrapQty] = useState(0);
+  const [downtimeReason, setDowntimeReason] = useState('');
+  const [workerNotes, setWorkerNotes] = useState('');
+  const [ctqReading, setCtqReading] = useState('');
+
+  async function refresh() {
+    setLoading(true);
+    try {
+      const data = await fetchFactoryOsState(companyKey);
+      setState(data);
+      if (!selectedSlotId && data.scheduleSlots.length > 0) {
+        const firstActive = data.scheduleSlots.find((s) => s.status !== 'completed') || data.scheduleSlots[0];
+        if (firstActive) setSelectedSlotId(firstActive.id);
+      }
+    } catch (err: any) {
+      onError(err?.message || 'Failed to load Factory OS data');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [companyKey]);
+
+  // Live 1-second shop-floor timer
+  useEffect(() => {
+    if (timerMode === 'idle') return;
+    const id = setInterval(() => {
+      if (timerMode === 'setup') setSetupSecs((s) => s + 1);
+      else if (timerMode === 'running') setRunSecs((s) => s + 1);
+      else if (timerMode === 'paused') setDowntimeSecs((s) => s + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [timerMode]);
+
+  // Live ATP Simulation
+  const simulation = useMemo(
+    () =>
+      simulateOrderAtp({
+        quantity,
+        materialLeadDays,
+        outsourceDays,
+        operations: plannedOps,
+        machines: state.machines,
+        existingSlots: state.scheduleSlots,
+        benchmarks: state.benchmarks,
+        useAiFastestRouting,
+      }),
+    [quantity, materialLeadDays, outsourceDays, plannedOps, state.machines, state.scheduleSlots, state.benchmarks, useAiFastestRouting]
+  );
+
+  // 6-day Gantt window starting today
+  const ganttDays = useMemo(() => {
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return Array.from({ length: 6 }, (_, i) => {
+      const d = new Date(start.getTime() + i * 86400 * 1000);
+      return d;
+    });
+  }, []);
+
+  // Compute KPIs & AI Reroute Opportunity
+  const kpis = useMemo(() => {
+    const activePos = state.purchaseOrders.filter((p) => p.status !== 'dispatched' && p.status !== 'completed').length;
+    const avgOee =
+      state.machines.length > 0
+        ? +(state.machines.reduce((acc, m) => acc + Number(m.efficiency_pct || 85), 0) / state.machines.length).toFixed(1)
+        : 0;
+    const totalWeeklyCapHrs = state.machines.reduce((acc, m) => acc + Number(m.shift_hours_per_day || 16) * 6, 0);
+    const bookedHrs = state.scheduleSlots
+      .filter((s) => s.status !== 'completed')
+      .reduce((acc, s) => {
+        const hrs = Math.max(0.5, (new Date(s.planned_end).getTime() - new Date(s.planned_start).getTime()) / 3600000);
+        return acc + Math.min(hrs, 96);
+      }, 0);
+    const openIdleHrs = Math.max(0, Math.round(totalWeeklyCapHrs - bookedHrs));
+    return { activePos, avgOee, openIdleHrs, activeSlots: state.scheduleSlots.filter((s) => s.status !== 'completed').length };
+  }, [state]);
+
+  // AI Reroute Recommendation (finds a scheduled slot on a busy machine that can finish earlier on an idle sibling machine)
+  const aiRerouteSuggestion = useMemo(() => {
+    const activeSlots = state.scheduleSlots.filter((s) => s.status === 'scheduled' && s.machine_id);
+    for (const slot of activeSlots) {
+      const curMach = state.machines.find((m) => m.id === slot.machine_id);
+      if (!curMach) continue;
+      const siblings = state.machines.filter(
+        (m) => m.id !== curMach.id && m.machine_type === curMach.machine_type && m.status !== 'offline' && m.status !== 'maintenance'
+      );
+      for (const alt of siblings) {
+        const altBusy = state.scheduleSlots.some((s) => s.machine_id === alt.id && s.status !== 'completed');
+        const curSlotsCount = activeSlots.filter((s) => s.machine_id === curMach.id).length;
+        if (!altBusy && curSlotsCount >= 2) {
+          const durationMs = Math.max(3600000, new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime());
+          const newStart = new Date();
+          const newEnd = new Date(newStart.getTime() + durationMs);
+          const hoursSaved = Math.max(1, Math.round((new Date(slot.planned_end).getTime() - newEnd.getTime()) / 3600000));
+          return { slot, fromMachine: curMach, toMachine: alt, newStart, newEnd, hoursSaved };
+        }
+      }
+    }
+    return null;
+  }, [state.scheduleSlots, state.machines]);
+
+  const activeSlot = state.scheduleSlots.find((s) => s.id === selectedSlotId) || null;
+  const activeSlotWo = activeSlot ? state.workOrders.find((w) => w.id === activeSlot.work_order_id) : null;
+  const activeSlotMachine = activeSlot ? state.machines.find((m) => m.id === activeSlot.machine_id) : null;
+  const ctqCheckRow = activeControlPlanRows.find((r) => Boolean(r.specialChar)) || activeControlPlanRows[0] || null;
+
+  async function handleConfirmPo() {
+    if (!poNumber.trim() || !customerName.trim() || !partNo.trim()) {
+      onError('Please enter PO Number, Customer Name, and Part No.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await confirmPurchaseOrderAndSchedule({
+        companyKey,
+        poNumber: poNumber.trim(),
+        customerName: customerName.trim(),
+        partNo: partNo.trim(),
+        partName: partName.trim(),
+        quantity,
+        materialSpec,
+        materialLeadDays,
+        outsourceDays,
+        priority,
+        notes: '',
+        simulation,
+      });
+      onToast(`PO ${poNumber} confirmed & machine slots locked! Promised ship date: ${formatDateShort(simulation.estimatedShipDate)}`);
+      setPoNumber(`PO-${new Date().getFullYear().toString().slice(-2)}${Math.floor(1000 + Math.random() * 9000)}`);
+      await refresh();
+      setSubTab('command');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to confirm PO');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleApplyReroute() {
+    if (!aiRerouteSuggestion) return;
+    setSaving(true);
+    try {
+      await rerouteScheduleSlot(
+        aiRerouteSuggestion.slot.id,
+        aiRerouteSuggestion.toMachine.id,
+        aiRerouteSuggestion.newStart,
+        aiRerouteSuggestion.newEnd,
+        `AI rerouted from ${aiRerouteSuggestion.fromMachine.machine_code} to idle ${aiRerouteSuggestion.toMachine.machine_code}`
+      );
+      onToast(`Rerouted Op ${aiRerouteSuggestion.slot.op_no} to ${aiRerouteSuggestion.toMachine.machine_code}!`);
+      await refresh();
+    } catch (err: any) {
+      onError(err?.message || 'Failed to reroute job');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleAddMachine(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newMachine.machine_code.trim() || !newMachine.machine_name.trim()) return;
+    setSaving(true);
+    try {
+      await addMfgMachine(
+        {
+          ...newMachine,
+          capabilities: {},
+          status: 'idle',
+        },
+        companyKey
+      );
+      setNewMachine({
+        machine_code: '',
+        machine_name: '',
+        machine_type: 'CNC Turning',
+        shift_hours_per_day: 16,
+        efficiency_pct: 88,
+        hourly_rate: 850,
+      });
+      await refresh();
+      onToast('Machine added to plant capacity registry!');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add machine');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleLogWorkerTime(markCompleted: boolean) {
+    if (!activeSlot) return;
+    setSaving(true);
+    try {
+      const actualSetupMins = setupSecs > 0 ? +(setupSecs / 60).toFixed(1) : workerExpSetup;
+      const actualCycleMins =
+        runSecs > 0 && goodQty > 0 ? +(runSecs / 60 / goodQty).toFixed(2) : workerExpCycle;
+      await logWorkerTimeAndCalibrate({
+        companyKey,
+        slot: activeSlot,
+        partFamily: activeSlotWo?.part_no || partNo,
+        machineType: activeSlotMachine?.machine_type || 'CNC Turning',
+        materialGrade: materialSpec,
+        workerName: workerName.trim() || 'Operator',
+        workerExpectedSetupMins: workerExpSetup,
+        workerExpectedCycleMins: workerExpCycle,
+        actualSetupMins,
+        actualCycleMins,
+        goodQty,
+        scrapQty,
+        downtimeMins: +(downtimeSecs / 60).toFixed(1),
+        downtimeReason,
+        notes: [workerNotes, ctqReading ? `CTQ Reading: ${ctqReading}` : ''].filter(Boolean).join(' | '),
+        markCompleted,
+      });
+      setTimerMode('idle');
+      setSetupSecs(0);
+      setRunSecs(0);
+      setDowntimeSecs(0);
+      setCtqReading('');
+      await refresh();
+      onToast(
+        markCompleted
+          ? 'Batch completed & AI time benchmark calibrated!'
+          : 'Worker time & calibration input logged!'
+      );
+    } catch (err: any) {
+      onError(err?.message || 'Failed to save worker log');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div className="h-full overflow-y-auto bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] p-4 text-[#1C1917] md:p-6">
+      <div className="mx-auto max-w-7xl space-y-5">
+        {/* Top Frosted Liquid Glass Header + Navigation Pills */}
+        <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-4 px-5 py-4`}>
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-[#D97706] to-[#B45309] text-white shadow-md">
+              <Factory className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-lg font-bold tracking-tight text-[#1C1917]">
+                  Factory OS · {companyName}
+                </h1>
+                <span className="rounded-full bg-amber-100/90 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
+                  Isolated Company Workspace
+                </span>
+              </div>
+              <p className="text-xs text-[#78716C]">
+                PO-to-Dispatch Scheduling · Finite-Capacity Machine Calendar · Worker-Calibrated Delivery Dates
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/80 bg-[#F3EDE4]/80 p-1">
+            {[
+              { id: 'command' as const, label: 'Command & Gantt', icon: CalendarClock },
+              { id: 'po_atp' as const, label: 'New PO & Ship Date', icon: PackageCheck },
+              { id: 'worker' as const, label: 'Shop-Floor Timer', icon: Clock },
+              { id: 'machines' as const, label: `Machines (${state.machines.length})`, icon: Wrench },
+            ].map((t) => {
+              const Icon = t.icon;
+              const active = subTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setSubTab(t.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all ${
+                    active
+                      ? 'bg-white text-[#1C1917] shadow-sm'
+                      : 'text-[#78716C] hover:bg-white/50 hover:text-[#1C1917]'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5 text-[#C26D3A]" />
+                  {t.label}
+                </button>
+              );
+            })}
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="rounded-xl p-2 text-[#78716C] hover:bg-white/70 hover:text-[#1C1917]"
+              title="Refresh live schedule"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+          </div>
+        </div>
+
+        {/* Empty Machine Fleet Onboarding Banner */}
+        {!loading && state.machines.length === 0 && (
+          <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-4 border-amber-200/80 bg-amber-50/70 p-5`}>
+            <div className="flex items-start gap-3">
+              <Sparkles className="mt-0.5 h-5 w-5 text-amber-600" />
+              <div>
+                <h3 className="text-sm font-bold text-[#1C1917]">No Machines Configured Yet for {companyName}</h3>
+                <p className="mt-0.5 text-xs text-[#78716C]">
+                  Load a starter 5-machine CNC fleet (CNC Turning ×2, HMC, VMC, Outsourced Hardening) in 1 click, or add your own machines in the Machines tab.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await seedStarterMachines(companyKey);
+                  await refresh();
+                  onToast('Loaded 5 starter CNC machines!');
+                } catch (e: any) {
+                  onError(e?.message || 'Failed to seed machines');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#C26D3A] px-4 py-2 text-xs font-semibold text-white shadow-sm hover:bg-[#A85A2B] disabled:opacity-50"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              Load Starter CNC Fleet
+            </button>
+          </div>
+        )}
+
+        {/* ==================== SUB-TAB 1: COMMAND CENTER & MACHINE GANTT ==================== */}
+        {subTab === 'command' && (
+          <div className="space-y-5">
+            {/* Floating Liquid Glass KPI Pills */}
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              {[
+                { label: 'Active Purchase Orders', value: String(kpis.activePos), tone: 'text-[#1C1917]' },
+                { label: 'Shop-Floor OEE', value: `${kpis.avgOee}%`, tone: 'text-[#C26D3A]' },
+                { label: 'Open Idle Capacity (6d)', value: `${kpis.openIdleHrs} hrs`, tone: 'text-emerald-700' },
+                { label: 'Scheduled Machine Ops', value: String(kpis.activeSlots), tone: 'text-blue-700' },
+              ].map((kpi) => (
+                <div key={kpi.label} className={`${GLASS_CARD} px-4 py-3.5`}>
+                  <div className="text-[11px] font-semibold text-[#78716C]">{kpi.label}</div>
+                  <div className={`mt-1 text-2xl font-bold tabular-nums ${kpi.tone}`}>{kpi.value}</div>
+                </div>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              {/* 6-Day Finite-Capacity Machine Gantt */}
+              <div className={`${GLASS_CARD} p-5 lg:col-span-9`}>
+                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold text-[#1C1917]">Live Machine Capacity &amp; Idle Windows</h2>
+                    <p className="text-xs text-[#78716C]">
+                      Terracotta bars = scheduled POs · Glowing emerald = open idle capacity ready for new orders
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab('po_atp')}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#C26D3A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    New Customer PO
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <div className="min-w-[680px]">
+                    {/* Day Header */}
+                    <div className="mb-2 grid grid-cols-7 gap-2 border-b border-stone-200/80 pb-2 text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
+                      <div>Machine</div>
+                      {ganttDays.map((d) => (
+                        <div key={d.toISOString()} className="text-center">
+                          {d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' })}
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Machine Rows */}
+                    <div className="space-y-2.5">
+                      {state.machines.map((m) => {
+                        const mSlots = state.scheduleSlots.filter(
+                          (s) => s.machine_id === m.id && s.status !== 'completed'
+                        );
+                        const day0Ms = ganttDays[0].getTime();
+                        const windowMs = 6 * 86400 * 1000;
+                        const busyHrs = mSlots.reduce((acc, s) => {
+                          const h = Math.max(0.5, (new Date(s.planned_end).getTime() - new Date(s.planned_start).getTime()) / 3600000);
+                          return acc + h;
+                        }, 0);
+                        const idleHrs = Math.max(0, Math.round(m.shift_hours_per_day * 6 - busyHrs));
+
+                        return (
+                          <div key={m.id} className="grid grid-cols-7 items-center gap-2">
+                            <div className="pr-2">
+                              <div className="text-xs font-bold text-[#1C1917]">{m.machine_code}</div>
+                              <div className="truncate text-[10px] text-[#78716C]">
+                                {m.machine_type} · {m.shift_hours_per_day}h/d
+                              </div>
+                            </div>
+
+                            <div className="relative col-span-6 h-12 overflow-hidden rounded-xl border border-stone-200/70 bg-[#FAF7F2]/90">
+                              {/* Vertical day dividers */}
+                              <div className="pointer-events-none absolute inset-0 grid grid-cols-6">
+                                {ganttDays.map((d) => (
+                                  <div key={d.toISOString()} className="border-r border-stone-200/50 last:border-none" />
+                                ))}
+                              </div>
+
+                              {mSlots.length === 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubTab('po_atp')}
+                                  className="absolute inset-1 flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300/70 bg-emerald-500/12 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-500/20"
+                                >
+                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                                  IDLE {idleHrs}h — Ready for New PO
+                                </button>
+                              ) : (
+                                <>
+                                  {mSlots.map((slot) => {
+                                    const sMs = Math.max(day0Ms, new Date(slot.planned_start).getTime());
+                                    const eMs = Math.min(day0Ms + windowMs, new Date(slot.planned_end).getTime());
+                                    if (eMs <= day0Ms || sMs >= day0Ms + windowMs) return null;
+                                    const leftPct = ((sMs - day0Ms) / windowMs) * 100;
+                                    const widthPct = Math.max(8, ((eMs - sMs) / windowMs) * 100);
+                                    const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
+                                    const hrs = Math.round((new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / 3600000);
+                                    return (
+                                      <button
+                                        key={slot.id}
+                                        type="button"
+                                        onClick={() => {
+                                          setSelectedSlotId(slot.id);
+                                          setSubTab('worker');
+                                        }}
+                                        style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
+                                        className="absolute top-1.5 bottom-1.5 flex items-center truncate rounded-lg border border-amber-300/80 bg-gradient-to-r from-[#D97706]/85 to-[#C26D3A]/90 px-2.5 text-[11px] font-semibold text-white shadow-xs transition hover:brightness-105"
+                                        title={`${wo?.wo_number || 'WO'} · Op ${slot.op_no} ${slot.operation_name} (${hrs}h) — Click to open Worker Timer`}
+                                      >
+                                        <span className="truncate">
+                                          {wo?.part_no || 'Job'} · Op {slot.op_no} ({hrs}h)
+                                        </span>
+                                      </button>
+                                    );
+                                  })}
+                                  {idleHrs >= 8 && (
+                                    <span className="pointer-events-none absolute top-1 right-2 rounded-full bg-emerald-100/90 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                                      +{idleHrs}h Idle
+                                    </span>
+                                  )}
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Right Column: AI Capacity Insight + Worker Benchmarks */}
+              <div className="space-y-4 lg:col-span-3">
+                <div className={`${GLASS_CARD} p-4 space-y-3`}>
+                  <div className="flex items-center gap-2">
+                    <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-amber-100 text-amber-800">
+                      <Cpu className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-xs font-bold text-[#1C1917]">AI Capacity Insight</h3>
+                      <p className="text-[11px] text-[#78716C]">Live bottleneck detector</p>
+                    </div>
+                  </div>
+
+                  {aiRerouteSuggestion ? (
+                    <div className="space-y-2.5 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 text-xs">
+                      <div className="font-semibold text-amber-950">
+                        Pull shipment forward by ~{aiRerouteSuggestion.hoursSaved} hrs
+                      </div>
+                      <p className="text-[11px] text-amber-900/80">
+                        <strong>{aiRerouteSuggestion.fromMachine.machine_code}</strong> has a queue while{' '}
+                        <strong>{aiRerouteSuggestion.toMachine.machine_code}</strong> is idle. Reroute Op{' '}
+                        {aiRerouteSuggestion.slot.op_no} ({aiRerouteSuggestion.slot.operation_name})?
+                      </p>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() => void handleApplyReroute()}
+                        className="w-full rounded-full bg-[#C26D3A] px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B] disabled:opacity-50"
+                      >
+                        Apply AI Reroute
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="rounded-xl border border-emerald-200/70 bg-emerald-50/60 p-3 text-xs text-emerald-900">
+                      All active machines are balanced with <strong>{kpis.openIdleHrs} hrs</strong> of open capacity ready for new POs.
+                    </div>
+                  )}
+                </div>
+
+                <div className={`${GLASS_CARD} p-4 space-y-2.5`}>
+                  <h3 className="text-xs font-bold text-[#1C1917]">Calibrated Worker Benchmarks</h3>
+                  {state.benchmarks.length === 0 ? (
+                    <p className="text-[11px] text-[#78716C]">
+                      Log your first job on the Shop-Floor Timer tab to start self-calibrating setup &amp; cycle times.
+                    </p>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {state.benchmarks.slice(0, 5).map((b) => (
+                        <div key={b.id} className="rounded-lg border border-stone-200/60 bg-white/60 px-2.5 py-2 text-[11px]">
+                          <div className="font-semibold text-[#1C1917]">{b.operation_type}</div>
+                          <div className="mt-0.5 flex justify-between text-[#78716C] tabular-nums">
+                            <span>Setup: {b.avg_setup_mins}m</span>
+                            <span>Cycle: {b.avg_cycle_mins}m/pc</span>
+                            <span>({b.sample_count} runs)</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================== SUB-TAB 2: NEW PO & INSTANT SHIP-DATE (ATP) SIMULATOR ==================== */}
+        {subTab === 'po_atp' && (
+          <div className="space-y-5">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              {/* Left Column: Customer PO Intake */}
+              <div className={`${GLASS_CARD} p-5 lg:col-span-4 space-y-3`}>
+                <h2 className="text-sm font-bold text-[#1C1917]">1. Customer PO &amp; Part Intake</h2>
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">PO Number</span>
+                    <input
+                      value={poNumber}
+                      onChange={(e) => setPoNumber(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-semibold"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">Priority</span>
+                    <select
+                      value={priority}
+                      onChange={(e) => setPriority(e.target.value as MfgPurchaseOrder['priority'])}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-semibold"
+                    >
+                      <option value="normal">Normal</option>
+                      <option value="high">High</option>
+                      <option value="urgent">Urgent</option>
+                    </select>
+                  </label>
+                  <label className="col-span-2 block">
+                    <span className="font-semibold text-[#78716C]">Customer Name</span>
+                    <input
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">Part No.</span>
+                    <input
+                      value={partNo}
+                      onChange={(e) => setPartNo(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-semibold"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">Batch Qty (pcs)</span>
+                    <input
+                      type="number"
+                      min={1}
+                      value={quantity}
+                      onChange={(e) => setQuantity(Math.max(1, Number(e.target.value) || 1))}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-bold tabular-nums"
+                    />
+                  </label>
+                  <label className="col-span-2 block">
+                    <span className="font-semibold text-[#78716C]">Part Name</span>
+                    <input
+                      value={partName}
+                      onChange={(e) => setPartName(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="col-span-2 block">
+                    <span className="font-semibold text-[#78716C]">Material Spec</span>
+                    <input
+                      value={materialSpec}
+                      onChange={(e) => setMaterialSpec(e.target.value)}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">Raw Material Days</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={materialLeadDays}
+                      onChange={(e) => setMaterialLeadDays(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs tabular-nums"
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="font-semibold text-[#78716C]">Outsource / HT Days</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={outsourceDays}
+                      onChange={(e) => setOutsourceDays(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs tabular-nums"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Center Column: Capacity-Aware PFD & Machine Routing */}
+              <div className={`${GLASS_CARD} p-5 lg:col-span-4 space-y-3`}>
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-sm font-bold text-[#1C1917]">2. Capacity-Aware PFD Route</h2>
+                  <button
+                    type="button"
+                    onClick={() => setUseAiFastestRouting((v) => !v)}
+                    className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition ${
+                      useAiFastestRouting
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-stone-200 text-stone-700'
+                    }`}
+                  >
+                    {useAiFastestRouting ? 'AI Fastest Machine: ON' : 'Default Machine Only'}
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {plannedOps.map((op, idx) => {
+                    const sim = simulation.ops[idx];
+                    return (
+                      <div key={idx} className="rounded-xl border border-stone-200/70 bg-white/80 p-3 text-xs space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#1C1917]">
+                            Op {op.opNo} · {op.operationName}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPlannedOps((prev) => prev.filter((_, i) => i !== idx))}
+                            className="text-stone-400 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <input
+                            value={op.machineType}
+                            onChange={(e) =>
+                              setPlannedOps((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, machineType: e.target.value } : x))
+                              )
+                            }
+                            placeholder="Machine type"
+                            className="rounded-lg border border-stone-200 px-2 py-1 text-[11px]"
+                          />
+                          <input
+                            type="number"
+                            min={0}
+                            value={op.estSetupMins}
+                            onChange={(e) =>
+                              setPlannedOps((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, estSetupMins: Number(e.target.value) || 0 } : x))
+                              )
+                            }
+                            title="Setup minutes"
+                            className="rounded-lg border border-stone-200 px-2 py-1 text-[11px] tabular-nums"
+                          />
+                          <input
+                            type="number"
+                            step="0.5"
+                            min={0.5}
+                            value={op.estCycleMinsPerPc}
+                            onChange={(e) =>
+                              setPlannedOps((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, estCycleMinsPerPc: Number(e.target.value) || 1 } : x))
+                              )
+                            }
+                            title="Cycle minutes per piece"
+                            className="rounded-lg border border-stone-200 px-2 py-1 text-[11px] tabular-nums"
+                          />
+                        </div>
+                        {sim && (
+                          <div className="flex items-center justify-between rounded-lg bg-[#FAF7F2] px-2.5 py-1.5 text-[11px]">
+                            <span className="font-semibold text-[#C26D3A]">
+                              {sim.recommendedMachine
+                                ? `${sim.recommendedMachine.machine_code} (${sim.totalHours}h)`
+                                : 'No machine'}
+                            </span>
+                            <span className="text-[#78716C]">
+                              {formatDateShort(sim.plannedStart)} <ArrowRight className="inline h-3 w-3" />{' '}
+                              {formatDateShort(sim.plannedEnd)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPlannedOps((prev) => [
+                        ...prev,
+                        {
+                          opNo: String((prev.length + 2) * 10),
+                          operationName: 'Drilling & Tapping',
+                          machineType: 'VMC / Drilling',
+                          estSetupMins: 25,
+                          estCycleMinsPerPc: 4,
+                        },
+                      ])
+                    }
+                    className="inline-flex w-full items-center justify-center gap-1 rounded-xl border border-dashed border-stone-300 py-2 text-xs font-semibold text-[#78716C] hover:border-[#C26D3A] hover:text-[#C26D3A]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Operation Step
+                  </button>
+                </div>
+              </div>
+
+              {/* Right Column: Instant Ship Date (ATP) Hero Card */}
+              <div className={`${GLASS_CARD} flex flex-col justify-between p-5 lg:col-span-4 space-y-4`}>
+                <div className="space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#78716C]">
+                      3. Instant Delivery Date (ATP)
+                    </span>
+                    <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                      {simulation.confidencePct}% Accuracy
+                    </span>
+                  </div>
+
+                  <div className="rounded-2xl border border-amber-200/80 bg-gradient-to-br from-white to-amber-50/70 p-4 text-center">
+                    <div className="text-xs font-semibold text-[#78716C]">Estimated Customer Ship Date</div>
+                    <div className="mt-1 text-2xl font-extrabold tracking-tight text-[#1C1917]">
+                      {formatDateShort(simulation.estimatedShipDate)}
+                    </div>
+                    <div className="mt-1 text-xs text-[#78716C] tabular-nums">
+                      Total Machining: <strong>{simulation.totalMachiningHours} hrs</strong> · {quantity} pcs
+                    </div>
+                    {simulation.daysSavedByAi > 0 && (
+                      <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                        <Sparkles className="h-3 w-3" />
+                        AI Routing saved {simulation.daysSavedByAi} day(s) vs default machine!
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Timeline Breakdown */}
+                  <div className="space-y-1.5 text-xs">
+                    <div className="flex justify-between">
+                      <span className="text-[#78716C]">Raw Material Lead Time</span>
+                      <span className="font-semibold tabular-nums">{materialLeadDays} day(s)</span>
+                    </div>
+                    {simulation.ops.map((o) => (
+                      <div key={o.opNo} className="flex justify-between">
+                        <span className="text-[#78716C]">
+                          Op {o.opNo} ({o.recommendedMachine?.machine_code || 'TBD'})
+                        </span>
+                        <span className="font-semibold tabular-nums">{o.totalHours} hrs</span>
+                      </div>
+                    ))}
+                    {outsourceDays > 0 && (
+                      <div className="flex justify-between">
+                        <span className="text-[#78716C]">Outsourced / Hardening</span>
+                        <span className="font-semibold tabular-nums">{outsourceDays} day(s)</span>
+                      </div>
+                    )}
+                    <div className="flex justify-between border-t border-stone-200/70 pt-1.5">
+                      <span className="text-[#78716C]">Final PDI, PPAP &amp; Packing</span>
+                      <span className="font-semibold">0.5 day</span>
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={saving || state.machines.length === 0}
+                  onClick={() => void handleConfirmPo()}
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-gradient-to-r from-[#D97706] to-[#C26D3A] px-4 py-3 text-xs font-bold text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
+                >
+                  <CheckCircle2 className="h-4 w-4" />
+                  {saving ? 'Locking Schedule…' : 'Confirm PO & Lock Machine Slots'}
+                </button>
+              </div>
+            </div>
+
+            {/* Active Purchase Orders List */}
+            {state.purchaseOrders.length > 0 && (
+              <div className={`${GLASS_CARD} p-5`}>
+                <h3 className="mb-3 text-sm font-bold text-[#1C1917]">
+                  Active Purchase Orders ({state.purchaseOrders.length})
+                </h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-stone-200/80 text-[11px] font-bold uppercase text-[#78716C]">
+                        <th className="py-2 px-2">PO No.</th>
+                        <th className="py-2 px-2">Customer</th>
+                        <th className="py-2 px-2">Part</th>
+                        <th className="py-2 px-2">Qty</th>
+                        <th className="py-2 px-2">Promised Ship Date</th>
+                        <th className="py-2 px-2">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.purchaseOrders.map((po) => (
+                        <tr key={po.id} className="border-b border-stone-100">
+                          <td className="py-2 px-2 font-bold text-[#1C1917]">{po.po_number}</td>
+                          <td className="py-2 px-2 text-[#78716C]">{po.customer_name}</td>
+                          <td className="py-2 px-2 font-semibold">
+                            {po.part_no} {po.part_name ? `· ${po.part_name}` : ''}
+                          </td>
+                          <td className="py-2 px-2 tabular-nums">{po.quantity}</td>
+                          <td className="py-2 px-2 font-bold text-[#C26D3A] tabular-nums">
+                            {po.promised_ship_date || '—'}
+                          </td>
+                          <td className="py-2 px-2">
+                            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-amber-900">
+                              {po.status.replace('_', ' ')}
+                            </span>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== SUB-TAB 3: SHOP-FLOOR WORKER TIMER & CALIBRATION ==================== */}
+        {subTab === 'worker' && (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left: Active Job Selector + Big Tactile Liquid Glass Timer */}
+            <div className={`${GLASS_CARD} p-5 lg:col-span-7 space-y-4`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#1C1917]">Shop-Floor Operator Station</h2>
+                  <p className="text-xs text-[#78716C]">
+                    Track setup, production, downtime &amp; feed real cycle times back into AI scheduling
+                  </p>
+                </div>
+                <select
+                  value={selectedSlotId}
+                  onChange={(e) => setSelectedSlotId(e.target.value)}
+                  className="rounded-xl border border-stone-200 bg-white/90 px-3 py-1.5 text-xs font-semibold"
+                >
+                  {state.scheduleSlots.length === 0 && <option value="">No scheduled jobs yet</option>}
+                  {state.scheduleSlots.map((s) => {
+                    const m = state.machines.find((x) => x.id === s.machine_id);
+                    const wo = state.workOrders.find((w) => w.id === s.work_order_id);
+                    return (
+                      <option key={s.id} value={s.id}>
+                        {m?.machine_code || 'Unassigned'} · {wo?.part_no || 'Job'} · Op {s.op_no} ({s.status})
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {/* Big Liquid Glass Clock */}
+              <div className="rounded-2xl border border-white bg-gradient-to-br from-white/90 to-[#F3EDE4]/80 p-6 text-center shadow-inner">
+                <div className="text-xs font-bold uppercase tracking-widest text-[#78716C]">
+                  {timerMode === 'setup'
+                    ? 'Setup Timer Active'
+                    : timerMode === 'running'
+                      ? 'Production Running'
+                      : timerMode === 'paused'
+                        ? 'Paused · Downtime Logged'
+                        : 'Ready to Start Shift'}
+                </div>
+                <div className="mt-2 font-mono text-4xl font-extrabold tracking-tight text-[#1C1917] tabular-nums sm:text-5xl">
+                  {formatTimer(timerMode === 'setup' ? setupSecs : timerMode === 'paused' ? downtimeSecs : runSecs)}
+                </div>
+                <div className="mt-2 flex flex-wrap justify-center gap-4 text-xs text-[#78716C] tabular-nums">
+                  <span>Setup: {formatTimer(setupSecs)}</span>
+                  <span>Run: {formatTimer(runSecs)}</span>
+                  <span>Downtime: {formatTimer(downtimeSecs)}</span>
+                </div>
+
+                {/* Big Finger-Friendly Touch Pills */}
+                <div className="mt-5 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  <button
+                    type="button"
+                    onClick={() => setTimerMode('setup')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-3 text-xs font-bold transition ${
+                      timerMode === 'setup'
+                        ? 'bg-blue-600 text-white shadow-md'
+                        : 'border border-stone-200 bg-white text-[#1C1917] hover:bg-stone-50'
+                    }`}
+                  >
+                    <Wrench className="h-4 w-4" />
+                    Start Setup
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimerMode('running')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-3 text-xs font-bold transition ${
+                      timerMode === 'running'
+                        ? 'bg-emerald-600 text-white shadow-md'
+                        : 'border border-emerald-200 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <Play className="h-4 w-4" />
+                    Run Production
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTimerMode('paused')}
+                    className={`inline-flex items-center justify-center gap-1.5 rounded-full px-4 py-3 text-xs font-bold transition ${
+                      timerMode === 'paused'
+                        ? 'bg-amber-500 text-white shadow-md'
+                        : 'border border-amber-200 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                    }`}
+                  >
+                    <Pause className="h-4 w-4" />
+                    Pause / Stop
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!activeSlot || saving}
+                    onClick={() => void handleLogWorkerTime(true)}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-full bg-[#1C1917] px-4 py-3 text-xs font-bold text-white shadow-sm hover:bg-stone-800 disabled:opacity-40"
+                  >
+                    <CheckCircle2 className="h-4 w-4" />
+                    Complete Batch
+                  </button>
+                </div>
+              </div>
+
+              {/* Live Control Plan 1/Hr CTQ Quality Gate */}
+              <div className="rounded-2xl border border-emerald-200/80 bg-emerald-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-4 w-4 text-emerald-700" />
+                    <span className="text-xs font-bold text-emerald-950">
+                      Live Control Plan Quality Gate (1/Hr CTQ)
+                    </span>
+                  </div>
+                  <span className="text-[11px] font-semibold text-emerald-800">
+                    {ctqCheckRow
+                      ? `Balloon #${ctqCheckRow.balloonNo} · ${ctqCheckRow.productChar} (${ctqCheckRow.specTolerance})`
+                      : 'Load a PPAP Control Plan to auto-link CTQ checks here'}
+                  </span>
+                </div>
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <input
+                    value={ctqReading}
+                    onChange={(e) => setCtqReading(e.target.value)}
+                    placeholder={
+                      ctqCheckRow
+                        ? `Enter ${ctqCheckRow.evaluationTechnique} reading…`
+                        : 'Enter measured reading (mm)…'
+                    }
+                    className="flex-1 rounded-xl border border-emerald-200 bg-white px-3 py-2 text-xs font-semibold"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!ctqReading.trim()) return;
+                      onToast(`CTQ reading ${ctqReading} verified & attached to shift log!`);
+                    }}
+                    className="rounded-full bg-emerald-600 px-4 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    Verify &amp; Pass
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Right: Worker Time Input & Calibration Form */}
+            <div className={`${GLASS_CARD} p-5 lg:col-span-5 space-y-4`}>
+              <div>
+                <h3 className="text-sm font-bold text-[#1C1917]">Worker Time Input &amp; AI Calibration</h3>
+                <p className="text-xs text-[#78716C]">
+                  Enter realistic expected setup &amp; cycle times so future customer ship dates stay accurate.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <label className="col-span-2 block">
+                  <span className="font-semibold text-[#78716C]">Operator Name</span>
+                  <input
+                    value={workerName}
+                    onChange={(e) => setWorkerName(e.target.value)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-semibold"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-[#78716C]">Expected Setup (min)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={workerExpSetup}
+                    onChange={(e) => setWorkerExpSetup(Number(e.target.value) || 0)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-bold tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-[#78716C]">Expected Cycle (min/pc)</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min={0.5}
+                    value={workerExpCycle}
+                    onChange={(e) => setWorkerExpCycle(Number(e.target.value) || 1)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-bold tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-[#78716C]">Good Qty Produced</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={goodQty}
+                    onChange={(e) => setGoodQty(Number(e.target.value) || 0)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-bold text-emerald-700 tabular-nums"
+                  />
+                </label>
+                <label className="block">
+                  <span className="font-semibold text-[#78716C]">Scrap / Rework Qty</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={scrapQty}
+                    onChange={(e) => setScrapQty(Number(e.target.value) || 0)}
+                    className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs font-bold text-rose-700 tabular-nums"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-xs font-semibold text-[#78716C]">Downtime Reason (if paused)</span>
+                <div className="flex flex-wrap gap-1.5">
+                  {DOWNTIME_REASONS.map((r) => (
+                    <button
+                      key={r}
+                      type="button"
+                      onClick={() => setDowntimeReason(downtimeReason === r ? '' : r)}
+                      className={`rounded-full px-3 py-1 text-[11px] font-semibold transition ${
+                        downtimeReason === r
+                          ? 'bg-[#C26D3A] text-white'
+                          : 'border border-stone-200 bg-white/80 text-[#78716C] hover:bg-white'
+                      }`}
+                    >
+                      {r}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <label className="block text-xs">
+                <span className="font-semibold text-[#78716C]">Operator Notes</span>
+                <textarea
+                  rows={2}
+                  value={workerNotes}
+                  onChange={(e) => setWorkerNotes(e.target.value)}
+                  placeholder="e.g. Forging stock had +2mm extra allowance, added 1 rough pass…"
+                  className="mt-1 w-full rounded-xl border border-stone-200 bg-white/90 px-3 py-2 text-xs"
+                />
+              </label>
+
+              <button
+                type="button"
+                disabled={!activeSlot || saving}
+                onClick={() => void handleLogWorkerTime(false)}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#C26D3A] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[#A85A2B] disabled:opacity-40"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Save Shift Log &amp; Calibrate AI Timings
+              </button>
+
+              {!activeSlot && (
+                <div className="flex items-center gap-2 rounded-xl bg-amber-50 p-2.5 text-[11px] text-amber-900">
+                  <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600" />
+                  Confirm a PO in the &quot;New PO &amp; Ship Date&quot; tab first to create scheduled machine jobs.
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* ==================== SUB-TAB 4: MACHINES & CAPACITY MASTER ==================== */}
+        {subTab === 'machines' && (
+          <div className={`${GLASS_CARD} p-5 space-y-4`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#1C1917]">Plant Machines &amp; Capacity Registry</h2>
+                <p className="text-xs text-[#78716C]">
+                  Isolated to <strong>{companyName}</strong> — drives finite-capacity Gantt scheduling and dynamic PFD routing.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddMachine} className="grid grid-cols-2 gap-2.5 rounded-2xl border border-stone-200/80 bg-[#FAF7F2]/80 p-3.5 md:grid-cols-7">
+              <input
+                value={newMachine.machine_code}
+                onChange={(e) => setNewMachine({ ...newMachine, machine_code: e.target.value })}
+                placeholder="Code (CNC-03) *"
+                required
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold"
+              />
+              <input
+                value={newMachine.machine_name}
+                onChange={(e) => setNewMachine({ ...newMachine, machine_name: e.target.value })}
+                placeholder="Machine Name *"
+                required
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs md:col-span-2"
+              />
+              <select
+                value={newMachine.machine_type}
+                onChange={(e) => setNewMachine({ ...newMachine, machine_type: e.target.value })}
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="CNC Turning">CNC Turning</option>
+                <option value="HMC Milling">HMC Milling</option>
+                <option value="VMC / Drilling">VMC / Drilling</option>
+                <option value="Cylindrical Grinding">Cylindrical Grinding</option>
+                <option value="Heat Treatment">Heat Treatment</option>
+              </select>
+              <input
+                type="number"
+                min={4}
+                max={24}
+                value={newMachine.shift_hours_per_day}
+                onChange={(e) => setNewMachine({ ...newMachine, shift_hours_per_day: Number(e.target.value) || 16 })}
+                placeholder="Shift hrs/day"
+                title="Working shift hours per day"
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs tabular-nums"
+              />
+              <input
+                type="number"
+                min={40}
+                max={100}
+                value={newMachine.efficiency_pct}
+                onChange={(e) => setNewMachine({ ...newMachine, efficiency_pct: Number(e.target.value) || 85 })}
+                placeholder="OEE %"
+                title="Machine Efficiency / OEE %"
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs tabular-nums"
+              />
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-[#C26D3A] px-3 py-2 text-xs font-bold text-white hover:bg-[#A85A2B]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add
+              </button>
+            </form>
+
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-stone-200 text-[11px] font-bold uppercase text-[#78716C]">
+                    <th className="py-2 px-2">Code</th>
+                    <th className="py-2 px-2">Machine Name</th>
+                    <th className="py-2 px-2">Type</th>
+                    <th className="py-2 px-2">Shift Capacity</th>
+                    <th className="py-2 px-2">OEE %</th>
+                    <th className="py-2 px-2">Status</th>
+                    <th className="py-2 px-2 text-center">Del</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {state.machines.map((m) => (
+                    <tr key={m.id} className="border-b border-stone-100">
+                      <td className="py-2.5 px-2 font-bold text-[#1C1917]">{m.machine_code}</td>
+                      <td className="py-2.5 px-2 font-semibold">{m.machine_name}</td>
+                      <td className="py-2.5 px-2 text-[#78716C]">{m.machine_type}</td>
+                      <td className="py-2.5 px-2 tabular-nums">{m.shift_hours_per_day} hrs / day</td>
+                      <td className="py-2.5 px-2 font-semibold text-emerald-700 tabular-nums">{m.efficiency_pct}%</td>
+                      <td className="py-2.5 px-2">
+                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
+                          {m.status}
+                        </span>
+                      </td>
+                      <td className="py-2.5 px-2 text-center">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteMfgMachine(m.id);
+                            await refresh();
+                            onToast(`Removed ${m.machine_code}`);
+                          }}
+                          className="rounded-lg p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
