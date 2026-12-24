@@ -52,6 +52,8 @@ export interface RawVisionDimension {
   verificationNote?: string;
   /** [ymin, xmin, ymax, xmax] normalized 0..1000 */
   bbox: [number, number, number, number];
+  /** Optional 0-based page index for multi-page extraction */
+  pageIndex?: number;
 }
 
 export interface BalloonItem {
@@ -342,12 +344,20 @@ export interface PpapIndexItem {
   applicable: string;
 }
 
+export interface PdfTextItem {
+  str: string;
+  /** [ymin, xmin, ymax, xmax] normalized 0..1000 */
+  bbox: [number, number, number, number];
+}
+
 export interface RenderedDrawing {
   fileName: string;
   dataUrl: string;
   width: number;
   height: number;
   canvas: HTMLCanvasElement;
+  /** Exact vector text boxes extracted from PDF pages via pdf.js (empty for PNG/JPG) */
+  textItems?: PdfTextItem[];
 }
 
 export interface ImageTile {

@@ -64,12 +64,15 @@ CRITICAL EXTRACTION RULES:
 5. PRESERVE FULL CALLOUT FORMAT:
    - Keep "R" for radii ("R5 TYP"), angle for chamfers ("7 X 45° TYP"), "°" for angles ("60°"), and "isTyp": true when TYP is shown.
 6. STRICT EXCLUSIONS — NEVER include:
-   - Outer drawing border zone grid numbers/letters (1..8, A..F).
-   - Title block metadata (scale, sheet 1 of 1, drawing number, date, weight).
+   - Outer drawing border zone grid numbers/letters (1..12, A..H).
+   - Title block metadata (scale, sheet 1 of 3, drawing number, date, weight, material options, general tolerancing table).
+   - ECN / Revision History Table rows (e.g. "DIMN. 25.00 WAS 6.00", "218.15/217.65 WAS 217.19/217.11") and Revision Triangles ("R3", "R2").
    - Approval/control stamps ("RELEASED FOR PRODUCTION", "CONTROLLED COPY").
    - Duplicate detections of the exact same callout at the same location.
-7. "bbox": [ymin, xmin, ymax, xmax] normalized 0..1000 integer coordinates tightly enclosing the exact dimension text or GD&T frame.
-8. Convert decimal commas to dots in all numbers (e.g. "65,1" -> "65.1").`;
+7. EMPTY / VISUAL-ONLY SHEETS:
+   - If a sheet (e.g., an internal cross-section like SECTION H-H) has NO new dimensional callouts outside the title block, ECN table, and repeated "UNLESS OTHERWISE SPECIFIED" general notes, return "dimensions": []! NEVER invent or hallucinate balloons in blank space.
+8. "bbox": [ymin, xmin, ymax, xmax] normalized 0..1000 integer coordinates tightly enclosing the exact dimension text or GD&T frame.
+9. Convert decimal commas to dots in all numbers (e.g. "65,1" -> "65.1").`;
 
 const COMBINED_PROMPT = `You are a senior mechanical QA & metrology engineer performing precision PPAP drawing ballooning and Dimensional Result extraction.
 Analyze the attached UNBALLOONED 2D engineering drawing thoroughly across ALL views, sections, details, and notes.
@@ -162,6 +165,58 @@ Return ONLY valid JSON (no markdown fences):
 ${GDT_AND_RULES}`;
 
 
+const MULTI_PAGE_COMBINED_PROMPT = `You are a senior mechanical QA & metrology engineer performing precision MULTI-PAGE PPAP drawing ballooning and Dimensional Result extraction.
+You are given ALL sheets of a multi-page engineering drawing in order (Page 0 = Sheet 1, Page 1 = Sheet 2, Page 2 = Sheet 3, ...).
+
+Analyze ALL sheets together:
+1. "header": Extract title block metadata & general tolerances from Sheet 1 (Page 0).
+2. "dimensions": Extract EVERY unique inspection characteristic across ALL sheets, tagging each with its 0-based "pageIndex" (0 for Sheet 1, 1 for Sheet 2, 2 for Sheet 3, etc.).
+   - DO NOT duplicate "UNLESS OTHERWISE SPECIFIED" general notes that repeat on Sheets 2..5 (extract them once on Sheet 1 only, or skip if covered by title block).
+   - DO NOT duplicate reference dimensions (e.g. "(235)") that repeat across sheets — keep only the primary occurrence.
+   - If a sheet (like Sheet 3 SECTION H-H) has NO new machining dimensions, emit ZERO items with that pageIndex!
+   - NEVER extract numbers from the ECN / Revision History Table or Revision Triangles (R3).
+
+Return ONLY valid JSON (no markdown fences, no commentary):
+{
+  "header": {
+    "partNo": "5000181",
+    "partName": "HEAD Ø215.9 BORE",
+    "modelNo": "",
+    "rev": "R-3",
+    "revDate": "25-APR-2025",
+    "customerName": "Precision Hydraulic Cylinders",
+    "material": "CMC-01-XX-13",
+    "weightKg": "37.74",
+    "generalTolDistance": 0.25,
+    "generalTolAngle": 0.5,
+    "notes": []
+  },
+  "dimensions": [
+    {
+      "pageIndex": 0,
+      "parameter": "Inner Diameter",
+      "rawText": "Ø 215.88/215.80",
+      "nominal": "215.84",
+      "tolerance": "+0.04/-0.04",
+      "unit": "mm",
+      "datum": "A",
+      "gdtSymbol": "",
+      "gdtModifier": "",
+      "threadType": "",
+      "featureType": "inner_diameter",
+      "ctq": "",
+      "isReference": false,
+      "isTyp": false,
+      "needsVerification": false,
+      "verificationNote": "",
+      "bbox": [610, 410, 645, 445]
+    }
+  ]
+}
+"featureType" must be one of:
+"inner_diameter", "outer_diameter", "bore", "length", "center_distance", "depth", "thread", "gdt", "radius", "chamfer", "angle", "surface_finish", "process", "other".
+${GDT_AND_RULES}`;
+
 const DEFAULT_MODEL = "google/gemini-3-pro";
 
 function safeModel(m: unknown): string {
@@ -171,20 +226,21 @@ function safeModel(m: unknown): string {
 
 // Different Replicate models name their image field differently:
 //  google/*  -> images ;  openai/* & others -> image_input (+ max_completion_tokens)
-function buildModelInput(model: string, prompt: string, imageDataUrl?: string) {
+function buildModelInput(model: string, prompt: string, images?: string[]) {
   const input: Record<string, unknown> = { prompt };
+  const validImages = (images || []).filter(Boolean);
   if (model.startsWith("google/")) {
-    if (imageDataUrl) input.images = [imageDataUrl];
+    if (validImages.length > 0) input.images = validImages;
   } else {
     input.system_prompt = "You are a precise engineering assistant. Reply with ONLY the requested valid JSON, no markdown fences.";
     input.temperature = 0.1;
     input.max_completion_tokens = 16000;
-    if (imageDataUrl) input.image_input = [imageDataUrl];
+    if (validImages.length > 0) input.image_input = validImages;
   }
   return input;
 }
 
-async function startPrediction(token: string, prompt: string, imageDataUrl: string, model: string) {
+async function startPrediction(token: string, prompt: string, images: string[], model: string) {
   let createRes: Response | null = null;
   for (let retry = 0; retry < 3; retry++) {
     createRes = await fetch(`https://api.replicate.com/v1/models/${model}/predictions`, {
@@ -193,7 +249,7 @@ async function startPrediction(token: string, prompt: string, imageDataUrl: stri
         Authorization: `Bearer ${token}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ input: buildModelInput(model, prompt, imageDataUrl) }),
+      body: JSON.stringify({ input: buildModelInput(model, prompt, images) }),
     });
     if (![429, 502, 503, 504].includes(createRes.status)) break;
     const errText = await createRes.text();
@@ -242,7 +298,14 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json();
-    const { action = "sync", mode = "combined", imageDataUrl, tileNote = "", predictionId } = body;
+    const {
+      action = "sync",
+      mode = "combined",
+      imageDataUrl,
+      imageDataUrls,
+      tileNote = "",
+      predictionId,
+    } = body;
     const model = safeModel(body.model);
 
     if (action === "poll") {
@@ -275,17 +338,28 @@ Deno.serve(async (req: Request) => {
       );
     }
 
-    if (!imageDataUrl) {
+    const images: string[] = Array.isArray(imageDataUrls) && imageDataUrls.length > 0
+      ? imageDataUrls.slice(0, 5)
+      : imageDataUrl
+        ? [imageDataUrl]
+        : [];
+
+    if (images.length === 0) {
       return new Response(
-        JSON.stringify({ error: "Missing imageDataUrl" }),
+        JSON.stringify({ error: "Missing imageDataUrl or imageDataUrls" }),
         { status: 400, headers: { ...corsHeaders, "Content-Type": "application/json" } }
       );
     }
 
-    const basePrompt = mode === "tile" ? TILE_DIMENSIONS_PROMPT : COMBINED_PROMPT;
+    const basePrompt =
+      mode === "tile"
+        ? TILE_DIMENSIONS_PROMPT
+        : mode === "multi_page"
+          ? MULTI_PAGE_COMBINED_PROMPT
+          : COMBINED_PROMPT;
     const prompt = tileNote ? `${basePrompt}\n\nContext: ${tileNote}` : basePrompt;
 
-    const prediction = await startPrediction(token, prompt, imageDataUrl, model);
+    const prediction = await startPrediction(token, prompt, images, model);
 
     if (action === "start") {
       return new Response(

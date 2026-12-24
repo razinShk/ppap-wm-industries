@@ -1,8 +1,47 @@
 import * as pdfjsLib from 'pdfjs-dist';
 import pdfWorkerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import type { ImageTile, RenderedDrawing } from '../types';
+import type { ImageTile, PdfTextItem, RenderedDrawing } from '../types';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+
+async function extractPdfPageTextItems(
+  page: any,
+  viewport: any
+): Promise<PdfTextItem[]> {
+  try {
+    const content = await page.getTextContent();
+    const out: PdfTextItem[] = [];
+    const vw = viewport.width || 1;
+    const vh = viewport.height || 1;
+    for (const raw of content.items || []) {
+      const str = String(raw?.str || '').trim();
+      if (!str) continue;
+      const tx = pdfjsLib.Util.transform(viewport.transform, raw.transform);
+      const fontH = Math.hypot(tx[2], tx[3]) || Math.abs(raw.height * viewport.scale) || 12;
+      const fontW = Math.max(fontH * 0.5, (raw.width || 0) * viewport.scale);
+      const x0 = tx[4];
+      const yBase = tx[5];
+      // Vertical text (rotated 90/-90 deg) swaps width/height orientation
+      const isVertical = Math.abs(tx[1]) > Math.abs(tx[0]);
+      const xmin = Math.max(0, Math.min(1000, ((isVertical ? x0 - fontH : x0) / vw) * 1000));
+      const xmax = Math.max(0, Math.min(1000, ((isVertical ? x0 + fontH * 0.25 : x0 + fontW) / vw) * 1000));
+      const ymin = Math.max(0, Math.min(1000, ((isVertical ? yBase - fontW : yBase - fontH) / vh) * 1000));
+      const ymax = Math.max(0, Math.min(1000, ((isVertical ? yBase + fontW * 0.15 : yBase + fontH * 0.2) / vh) * 1000));
+      out.push({
+        str,
+        bbox: [
+          Math.round(Math.min(ymin, ymax)),
+          Math.round(Math.min(xmin, xmax)),
+          Math.round(Math.max(ymin, ymax)),
+          Math.round(Math.max(xmin, xmax)),
+        ],
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
 
 /**
  * Renders either a PDF (page 1 at high DPI) or PNG/JPEG image into a normalized Canvas + PNG dataUrl.
@@ -29,6 +68,7 @@ export async function renderDrawingFile(file: File | Blob, fileName: string): Pr
     ctx.fillRect(0, 0, canvas.width, canvas.height);
 
     await page.render({ canvasContext: ctx, viewport }).promise;
+    const textItems = await extractPdfPageTextItems(page, viewport);
 
     return {
       fileName,
@@ -36,6 +76,7 @@ export async function renderDrawingFile(file: File | Blob, fileName: string): Pr
       width: canvas.width,
       height: canvas.height,
       canvas,
+      textItems,
     };
   }
 
@@ -96,12 +137,14 @@ export async function renderDrawingFiles(
         ctx.fillRect(0, 0, canvas.width, canvas.height);
 
         await page.render({ canvasContext: ctx, viewport }).promise;
+        const textItems = await extractPdfPageTextItems(page, viewport);
         pages.push({
           fileName: pdf.numPages > 1 ? `${file.name} (Page ${p})` : file.name,
           dataUrl: canvas.toDataURL('image/png'),
           width: canvas.width,
           height: canvas.height,
           canvas,
+          textItems,
         });
       }
     } else {

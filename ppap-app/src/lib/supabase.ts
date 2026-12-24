@@ -21,8 +21,9 @@ const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
 export const supabase = createClient(supabaseUrl, supabaseAnonKey);
 
 export async function callAutoBalloonFunction(payload: {
-  mode: 'combined' | 'tile';
-  imageDataUrl: string;
+  mode: 'combined' | 'tile' | 'multi_page';
+  imageDataUrl?: string;
+  imageDataUrls?: string[];
   tileNote?: string;
 }): Promise<{ data: any; raw?: string }> {
   const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-auto-balloon`, {
@@ -67,13 +68,15 @@ export async function callAutoBalloonFunction(payload: {
 }
 
 export async function extractCombinedDrawing(
-  fullImageDataUrl: string
+  fullImageDataUrl: string,
+  tileNote?: string
 ): Promise<{ header: Partial<DrawingHeader>; dimensions: RawVisionDimension[] }> {
   const startedAt = Date.now();
   try {
     const res = await callAutoBalloonFunction({
       mode: 'combined',
       imageDataUrl: fullImageDataUrl,
+      tileNote,
     });
     const d = res.data?.header || {};
     const dims = Array.isArray(res.data?.dimensions) ? res.data.dimensions : [];
@@ -132,6 +135,92 @@ export async function extractCombinedDrawing(
       aiModel: getSelectedAiModel(),
       endpoint: 'ppap-auto-balloon',
       requestSummary: { mode: 'combined', imageBytes: fullImageDataUrl.length },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
+}
+
+export async function extractMultiPageDrawing(
+  imageDataUrls: string[],
+  tileNote?: string
+): Promise<{ header: Partial<DrawingHeader>; dimensions: RawVisionDimension[] }> {
+  const startedAt = Date.now();
+  try {
+    const res = await callAutoBalloonFunction({
+      mode: 'multi_page',
+      imageDataUrls: imageDataUrls.slice(0, 5),
+      tileNote,
+    });
+    const d = res.data?.header || {};
+    const dims = Array.isArray(res.data?.dimensions) ? res.data.dimensions : [];
+    const validDims: RawVisionDimension[] = dims
+      .filter(
+        (item: any) =>
+          item &&
+          Array.isArray(item.bbox) &&
+          item.bbox.length === 4 &&
+          typeof item.bbox[0] === 'number' &&
+          (item.rawText || item.nominal)
+      )
+      .map((item: any) => ({
+        ...item,
+        pageIndex:
+          typeof item.pageIndex === 'number' && item.pageIndex >= 0
+            ? Math.min(imageDataUrls.length - 1, Math.floor(item.pageIndex))
+            : 0,
+      }));
+
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Multi-Page Single Call)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-auto-balloon',
+      partNo: String(d.partNo || ''),
+      partName: String(d.partName || ''),
+      requestSummary: { mode: 'multi_page', pageCount: imageDataUrls.length },
+      responseSummary: {
+        header: d,
+        dimensionsCount: validDims.length,
+        perPageCounts: imageDataUrls.map(
+          (_, idx) => validDims.filter((x) => (x.pageIndex ?? 0) === idx).length
+        ),
+      },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+
+    return {
+      header: {
+        partNo: String(d.partNo || ''),
+        partName: String(d.partName || ''),
+        modelNo: String(d.modelNo || ''),
+        drawingRev: String(d.rev || '00'),
+        revDate: String(d.revDate || ''),
+        customerName: sanitizeCustomerName(d.customerName),
+        material: String(d.material || ''),
+        weightKg: String(d.weightKg || ''),
+        generalTolDistance:
+          typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance)
+            ? d.generalTolDistance
+            : null,
+        generalTolAngle:
+          typeof d.generalTolAngle === 'number' && Number.isFinite(d.generalTolAngle)
+            ? d.generalTolAngle
+            : null,
+        generalTolReadable:
+          typeof d.generalTolDistance === 'number' && Number.isFinite(d.generalTolDistance),
+        notes: Array.isArray(d.notes) ? d.notes.map(String) : [],
+      },
+      dimensions: validDims,
+    };
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Auto-Balloon Drawing (Multi-Page Single Call)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-auto-balloon',
+      requestSummary: { mode: 'multi_page', pageCount: imageDataUrls.length },
       status: 'failed',
       errorMessage: err?.message || String(err),
       durationMs: Date.now() - startedAt,

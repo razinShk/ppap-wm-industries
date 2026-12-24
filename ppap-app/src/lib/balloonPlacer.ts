@@ -206,7 +206,9 @@ export function renderBalloonedCanvasToDataUrl(
   sourceCanvas: HTMLCanvasElement,
   items: BalloonItem[],
   color = '#1d4ed8',
-  balloonScale = 1
+  balloonScale = 1,
+  format: 'image/png' | 'image/jpeg' = 'image/png',
+  quality = 0.9
 ): string {
   const out = document.createElement('canvas');
   out.width = sourceCanvas.width;
@@ -290,7 +292,9 @@ export function renderBalloonedCanvasToDataUrl(
     ctx.fillText(item.balloonNo, cx, cy + 1);
   }
 
-  return out.toDataURL('image/png');
+  return format === 'image/jpeg'
+    ? out.toDataURL('image/jpeg', quality)
+    : out.toDataURL('image/png');
 }
 
 export function exportBalloonedPdf(
@@ -298,32 +302,48 @@ export function exportBalloonedPdf(
   items: BalloonItem[],
   fileName: string,
   balloonScale = 1
-) {
-  exportMultiPageBalloonedPdf([{ canvas: sourceCanvas, items }], fileName, balloonScale);
+): { sizeBytes: number } {
+  return exportMultiPageBalloonedPdf([{ canvas: sourceCanvas, items }], fileName, balloonScale);
 }
 
 export function exportMultiPageBalloonedPdf(
   pages: Array<{ canvas: HTMLCanvasElement; items: BalloonItem[] }>,
   fileName: string,
   balloonScale = 1
-) {
-  if (pages.length === 0) return;
+): { sizeBytes: number } {
+  if (pages.length === 0) return { sizeBytes: 0 };
   const first = pages[0];
   const firstLandscape = first.canvas.width >= first.canvas.height;
   const pdf = new jsPDF({
     orientation: firstLandscape ? 'landscape' : 'portrait',
     unit: 'px',
     format: [first.canvas.width, first.canvas.height],
+    compress: true,
   });
 
   pages.forEach((pg, idx) => {
-    const dataUrl = renderBalloonedCanvasToDataUrl(pg.canvas, pg.items, '#1d4ed8', balloonScale);
+    // Use high-quality JPEG (0.86) + FAST compression in jsPDF so a 3-page PDF is ~1.5-2.5 MB instead of 48 MB
+    const dataUrl = renderBalloonedCanvasToDataUrl(
+      pg.canvas,
+      pg.items,
+      '#1d4ed8',
+      balloonScale,
+      'image/jpeg',
+      0.86
+    );
     if (idx > 0) {
       const landscape = pg.canvas.width >= pg.canvas.height;
       pdf.addPage([pg.canvas.width, pg.canvas.height], landscape ? 'landscape' : 'portrait');
     }
-    pdf.addImage(dataUrl, 'PNG', 0, 0, pg.canvas.width, pg.canvas.height);
+    pdf.addImage(dataUrl, 'JPEG', 0, 0, pg.canvas.width, pg.canvas.height, undefined, 'FAST');
   });
 
-  pdf.save(fileName);
+  const blob = pdf.output('blob');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+  return { sizeBytes: blob.size };
 }

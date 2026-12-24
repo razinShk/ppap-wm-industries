@@ -68,6 +68,7 @@ import {
 import {
   extractCombinedDrawing,
   extractDimensionsFromTile,
+  extractMultiPageDrawing,
   extractProcessFlowAI,
   fetchPlantKnowledgeBase,
   generatePfmeaWithAI,
@@ -101,6 +102,7 @@ import {
   exportMultiPageBalloonedPdf,
   renderBalloonedCanvasToDataUrl,
 } from './lib/balloonPlacer';
+import { snapDimensionsToPdfText, type SnapDiagnostics } from './lib/pdfTextSnapper';
 import { exportDimensionalResultExcel, exportProcessFlowExcel } from './lib/excelExporter';
 import { BalloonCanvas } from './components/BalloonCanvas';
 import { DimensionalTable } from './components/DimensionalTable';
@@ -227,6 +229,16 @@ export default function App() {
   const [analysisMode, setAnalysisMode] = useState<'single' | 'deep'>(
     initialSession?.analysisMode || 'single'
   );
+  const [multiPageMode, setMultiPageMode] = useState<'per_page_memory' | 'multi_page_all'>('per_page_memory');
+  const [lastRunDiagnostics, setLastRunDiagnostics] = useState<{
+    timestamp: string;
+    mode: string;
+    pageCount: number;
+    totalBalloons: number;
+    lastExportPdfBytes?: number;
+    pages: SnapDiagnostics[];
+  } | null>(null);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [applyGeneralTol, setApplyGeneralTol] = useState(
     initialSession?.applyGeneralTol !== undefined ? Boolean(initialSession.applyGeneralTol) : true
   );
@@ -656,52 +668,12 @@ export default function App() {
     }
   }
 
-  async function executeAutoBalloonFor(
+  function buildBalloonItemsFromDims(
     targetDrawing: RenderedDrawing,
-    baseHeader: DrawingHeader,
-    onStage?: (msg: string) => void
-  ): Promise<{ mergedHeader: DrawingHeader; nextBalloons: BalloonItem[]; placedCount: number }> {
-    onStage?.('Layer 1: Preparing high-res drawing image…');
-    const { fullOverviewDataUrl, tiles } = buildHybridCrops(targetDrawing.canvas);
-
-    onStage?.('Layer 2: Analyzing drawing…');
-    const combined = await extractCombinedDrawing(fullOverviewDataUrl);
-
-    const mergedHeader: DrawingHeader = {
-      ...baseHeader,
-      ...combined.header,
-    };
-    setHeader(mergedHeader);
-
-    let allDetections: RawVisionDimension[] = [...combined.dimensions];
-
-    if (analysisMode === 'deep') {
-      for (let i = 0; i < tiles.length; i++) {
-        const t = tiles[i];
-        onStage?.(`Deep Scan: Analyzing quadrant ${i + 1}/${tiles.length} (${t.id})…`);
-        try {
-          const tileDims = await extractDimensionsFromTile(t.dataUrl, `Zoomed tile: ${t.label}`);
-          const mapped = tileDims.map((d) => {
-            const [ty1, tx1, ty2, tx2] = d.bbox;
-            const gx1 = t.x0 + (tx1 / 1000) * (t.x1 - t.x0);
-            const gy1 = t.y0 + (ty1 / 1000) * (t.y1 - t.y0);
-            const gx2 = t.x0 + (tx2 / 1000) * (t.x1 - t.x0);
-            const gy2 = t.y0 + (ty2 / 1000) * (t.y1 - t.y0);
-            return {
-              ...d,
-              bbox: [gy1, gx1, gy2, gx2] as [number, number, number, number],
-            };
-          });
-          allDetections = [...allDetections, ...mapped];
-        } catch (tileErr) {
-          console.warn(`Tile ${t.id} skipped:`, tileErr);
-        }
-      }
-    }
-
-    onStage?.('Layer 3: Deduplicating, Computing Tolerances & Solving Whitespace Balloons…');
-
-    const cleanDims = filterAndDeduplicateDimensions(allDetections);
+    cleanDims: RawVisionDimension[],
+    mergedHeader: DrawingHeader,
+    pageIndex: number
+  ): { nextBalloons: BalloonItem[]; placedCount: number } {
     const genTolDist = mergedHeader.generalTolDistance ?? null;
     const genTolAng = mergedHeader.generalTolAngle ?? null;
 
@@ -756,6 +728,7 @@ export default function App() {
         gdtModifier: parsed.gdtModifier,
         acceptanceCriteria: parsed.acceptanceCriteria,
         bbox: d.bbox,
+        pageIndex,
         obs: ['', '', '', '', ''],
         remarks: [
           effectiveDim.isReference ? 'As Forged (Ref)' : '',
@@ -769,7 +742,74 @@ export default function App() {
 
     const placedItems = computeCollisionFreeBalloonPositions(targetDrawing.canvas, numberedItems);
     const nextBalloons = [...createDefaultVisualRows(), ...placedItems];
-    return { mergedHeader, nextBalloons, placedCount: placedItems.length };
+    return { nextBalloons, placedCount: placedItems.length };
+  }
+
+  async function executeAutoBalloonFor(
+    targetDrawing: RenderedDrawing,
+    baseHeader: DrawingHeader,
+    onStage?: (msg: string) => void,
+    tileNote?: string,
+    pageIndex = 0
+  ): Promise<{
+    mergedHeader: DrawingHeader;
+    nextBalloons: BalloonItem[];
+    placedCount: number;
+    diagnostics: SnapDiagnostics;
+  }> {
+    onStage?.('Layer 1: Preparing high-res drawing image…');
+    const { fullOverviewDataUrl, tiles } = buildHybridCrops(targetDrawing.canvas);
+
+    onStage?.('Layer 2: Analyzing drawing…');
+    const combined = await extractCombinedDrawing(fullOverviewDataUrl, tileNote);
+
+    const mergedHeader: DrawingHeader = {
+      ...baseHeader,
+      ...combined.header,
+    };
+    setHeader(mergedHeader);
+
+    let allDetections: RawVisionDimension[] = [...combined.dimensions];
+
+    if (analysisMode === 'deep') {
+      for (let i = 0; i < tiles.length; i++) {
+        const t = tiles[i];
+        onStage?.(`Deep Scan: Analyzing quadrant ${i + 1}/${tiles.length} (${t.id})…`);
+        try {
+          const tileDims = await extractDimensionsFromTile(t.dataUrl, `Zoomed tile: ${t.label}`);
+          const mapped = tileDims.map((d) => {
+            const [ty1, tx1, ty2, tx2] = d.bbox;
+            const gx1 = t.x0 + (tx1 / 1000) * (t.x1 - t.x0);
+            const gy1 = t.y0 + (ty1 / 1000) * (t.y1 - t.y0);
+            const gx2 = t.x0 + (tx2 / 1000) * (t.x1 - t.x0);
+            const gy2 = t.y0 + (ty2 / 1000) * (t.y1 - t.y0);
+            return {
+              ...d,
+              bbox: [gy1, gx1, gy2, gx2] as [number, number, number, number],
+            };
+          });
+          allDetections = [...allDetections, ...mapped];
+        } catch (tileErr) {
+          console.warn(`Tile ${t.id} skipped:`, tileErr);
+        }
+      }
+    }
+
+    onStage?.('Layer 3: Snapping to PDF Vector Text, Deduplicating & Solving Balloons…');
+
+    const { dimensions: snappedDims, diagnostics } = snapDimensionsToPdfText(
+      allDetections,
+      targetDrawing.textItems,
+      pageIndex
+    );
+    const cleanDims = filterAndDeduplicateDimensions(snappedDims);
+    const { nextBalloons, placedCount } = buildBalloonItemsFromDims(
+      targetDrawing,
+      cleanDims,
+      mergedHeader,
+      pageIndex
+    );
+    return { mergedHeader, nextBalloons, placedCount, diagnostics };
   }
 
   async function runAutoBalloon() {
@@ -778,45 +818,102 @@ export default function App() {
     setErrorMsg(null);
     setBusyMsg(
       pages.length > 1
-        ? `Page 1/${pages.length}: Preparing high-res drawing image…`
+        ? multiPageMode === 'multi_page_all'
+          ? `Analyzing all ${pages.length} pages together in 1 call…`
+          : `Page 1/${pages.length}: Preparing high-res drawing image…`
         : 'Layer 1: Preparing high-res drawing image…'
     );
 
     try {
       let combinedHeader: DrawingHeader = { ...header };
       const allNumbered: BalloonItem[] = [];
+      const pageDiagnostics: SnapDiagnostics[] = [];
 
-      for (let p = 0; p < pages.length; p++) {
-        const pageDrawing = pages[p];
-        const prefix = pages.length > 1 ? `Page ${p + 1}/${pages.length}: ` : '';
-        const { mergedHeader, nextBalloons } = await executeAutoBalloonFor(
-          pageDrawing,
-          combinedHeader,
-          (msg) => setBusyMsg(`${prefix}${msg}`)
+      if (pages.length > 1 && multiPageMode === 'multi_page_all') {
+        setBusyMsg(`Sending all ${pages.length} sheets together in 1 request…`);
+        const overviewUrls = pages.map((pg) => buildHybridCrops(pg.canvas).fullOverviewDataUrl);
+        const multiRes = await extractMultiPageDrawing(
+          overviewUrls,
+          `This drawing has ${pages.length} sheets (pageIndex 0..${pages.length - 1}).`
         );
-        if (p === 0) {
-          combinedHeader = mergedHeader;
-        } else {
-          combinedHeader = {
-            ...combinedHeader,
-            partNo: combinedHeader.partNo || mergedHeader.partNo,
-            partName: combinedHeader.partName || mergedHeader.partName,
-            modelNo: combinedHeader.modelNo || mergedHeader.modelNo,
-            material: combinedHeader.material || mergedHeader.material,
-            generalTolDistance: combinedHeader.generalTolDistance ?? mergedHeader.generalTolDistance,
-            generalTolAngle: combinedHeader.generalTolAngle ?? mergedHeader.generalTolAngle,
-          };
+        combinedHeader = { ...combinedHeader, ...multiRes.header };
+        setHeader(combinedHeader);
+
+        for (let p = 0; p < pages.length; p++) {
+          const rawForPage = multiRes.dimensions.filter((d) => (d.pageIndex ?? 0) === p);
+          const { dimensions: snapped, diagnostics } = snapDimensionsToPdfText(
+            rawForPage,
+            pages[p].textItems,
+            p
+          );
+          pageDiagnostics.push(diagnostics);
+          const clean = filterAndDeduplicateDimensions(snapped);
+          const { nextBalloons } = buildBalloonItemsFromDims(pages[p], clean, combinedHeader, p);
+          allNumbered.push(...nextBalloons.filter((b) => !b.isVisual));
         }
-        const pageItems = nextBalloons
-          .filter((b) => !b.isVisual)
-          .map((b) => ({ ...b, pageIndex: p }));
-        allNumbered.push(...pageItems);
+      } else {
+        const seenSpecsSummary: string[] = [];
+        for (let p = 0; p < pages.length; p++) {
+          const pageDrawing = pages[p];
+          const prefix = pages.length > 1 ? `Page ${p + 1}/${pages.length}: ` : '';
+          const crossPageNote =
+            p > 0
+              ? `Sheet ${p + 1} of ${pages.length}. Sheet 1 already extracted the Title Block, "UNLESS OTHERWISE SPECIFIED" General Notes, and these specs: [${seenSpecsSummary
+                  .slice(0, 45)
+                  .join(', ')}]. Extract ONLY NEW dimensions unique to Sheet ${p + 1}. Ignore repeated General Notes, repeated reference dims like (235), and ECN Revision Table rows. If this sheet is a visual/cross-section only with NO new dimensions, return "dimensions": [].`
+              : pages.length > 1
+                ? `Sheet 1 of ${pages.length} (Overview sheet). Ignore ECN Revision History Table rows and Revision Triangles (R3).`
+                : undefined;
+
+          const { mergedHeader, nextBalloons, diagnostics } = await executeAutoBalloonFor(
+            pageDrawing,
+            combinedHeader,
+            (msg) => setBusyMsg(`${prefix}${msg}`),
+            crossPageNote,
+            p
+          );
+          pageDiagnostics.push(diagnostics);
+          if (p === 0) {
+            combinedHeader = mergedHeader;
+          } else {
+            combinedHeader = {
+              ...combinedHeader,
+              partNo: combinedHeader.partNo || mergedHeader.partNo,
+              partName: combinedHeader.partName || mergedHeader.partName,
+              modelNo: combinedHeader.modelNo || mergedHeader.modelNo,
+              material: combinedHeader.material || mergedHeader.material,
+              generalTolDistance: combinedHeader.generalTolDistance ?? mergedHeader.generalTolDistance,
+              generalTolAngle: combinedHeader.generalTolAngle ?? mergedHeader.generalTolAngle,
+            };
+          }
+          const pageItems = nextBalloons
+            .filter((b) => !b.isVisual)
+            .map((b) => ({ ...b, pageIndex: p }));
+          pageItems.forEach((b) => {
+            if (b.rawText || b.specification) seenSpecsSummary.push(b.rawText || b.specification);
+          });
+          allNumbered.push(...pageItems);
+        }
       }
 
       setHeader(combinedHeader);
       const finalBalloons = renumberBalloons([...createDefaultVisualRows(), ...allNumbered]);
       commitBalloons(finalBalloons);
-      // Auto-scale down balloon circles on dense drawings (> 30 balloons on a page) when at default 100%
+
+      const runDiag = {
+        timestamp: new Date().toISOString(),
+        mode: pages.length > 1 ? multiPageMode : analysisMode,
+        pageCount: pages.length,
+        totalBalloons: allNumbered.length,
+        pages: pageDiagnostics,
+      };
+      setLastRunDiagnostics(runDiag);
+      try {
+        localStorage.setItem('wm_ppap_last_diagnostics_v1', JSON.stringify(runDiag));
+      } catch {
+        // ignore
+      }
+
       const maxPerPage = Math.max(
         0,
         ...pages.map((_, idx) => allNumbered.filter((b) => (b.pageIndex ?? 0) === idx).length)
@@ -824,7 +921,6 @@ export default function App() {
       if (balloonScale === 1 && maxPerPage > 30) {
         updateBalloonScale(maxPerPage > 45 ? 0.6 : 0.75);
       }
-      // Reset downstream PFMEA & Control Plan whenever a fresh Auto-Balloon runs
       setPfmeaRows([]);
       setControlPlanRows(
         processSteps.length > 0
@@ -832,10 +928,15 @@ export default function App() {
           : []
       );
       setDemoEvents((ev) => ({ ...ev, autoBalloonRunCount: ev.autoBalloonRunCount + 1 }));
+      const totalSnapped = pageDiagnostics.reduce((s, d) => s + d.snappedCount, 0);
+      const totalDropped = pageDiagnostics.reduce(
+        (s, d) => s + d.droppedEcnOrNotesCount + d.droppedHallucinationCount,
+        0
+      );
       showToast(
         pages.length > 1
-          ? `Auto-ballooned ${allNumbered.length} dimensions across ${pages.length} pages!`
-          : `Auto-ballooned ${allNumbered.length} dimensions!`
+          ? `Auto-ballooned ${allNumbered.length} dims across ${pages.length} pages (${totalSnapped} snapped to PDF text, ${totalDropped} noise/hallucinations filtered)!`
+          : `Auto-ballooned ${allNumbered.length} dimensions (${totalSnapped} snapped to PDF text)!`
       );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Auto-ballooning failed');
@@ -1472,18 +1573,23 @@ export default function App() {
     const pages = drawingPages.length > 0 ? drawingPages : drawing ? [drawing] : [];
     if (pages.length === 0) return;
     const fileName = `Ballooned_${(header.partNo || pages[0].fileName).replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`;
-    if (pages.length === 1) {
-      exportBalloonedPdf(pages[0].canvas, balloons, fileName, balloonScale);
-      return;
-    }
-    exportMultiPageBalloonedPdf(
-      pages.map((pg, idx) => ({
-        canvas: pg.canvas,
-        items: balloons.filter((b) => !b.isVisual && (b.pageIndex ?? 0) === idx),
-      })),
-      fileName,
-      balloonScale
-    );
+    const { sizeBytes } =
+      pages.length === 1
+        ? exportBalloonedPdf(pages[0].canvas, balloons, fileName, balloonScale)
+        : exportMultiPageBalloonedPdf(
+            pages.map((pg, idx) => ({
+              canvas: pg.canvas,
+              items: balloons.filter((b) => !b.isVisual && (b.pageIndex ?? 0) === idx),
+            })),
+            fileName,
+            balloonScale
+          );
+    setLastRunDiagnostics((prev) => (prev ? { ...prev, lastExportPdfBytes: sizeBytes } : prev));
+    const sizeLabel =
+      sizeBytes >= 1024 * 1024
+        ? `${(sizeBytes / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.round(sizeBytes / 1024)} KB`;
+    showToast(`Exported compressed ${fileName} (${sizeLabel})`);
   }
 
   const [pfmeaAiBusy, setPfmeaAiBusy] = useState(false);
@@ -2054,11 +2160,26 @@ export default function App() {
                   value={analysisMode}
                   onChange={(e) => setAnalysisMode(e.target.value as 'single' | 'deep')}
                   className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium text-slate-700 focus:border-blue-400 focus:outline-none md:py-1.5"
-                  title="Single Pass uses 1 API call (~$0.02); Deep Scan adds 4 sequential zoomed quadrants"
+                  title="Single Pass uses 1 API call; Deep Scan adds 4 sequential zoomed quadrants"
                 >
                   <option value="single">Single Pass (1 API Call)</option>
                   <option value="deep">Deep Scan (5 Sequential Calls)</option>
                 </select>
+
+                {/* Multi-Page Strategy Toggle (shown when 2–5 pages are loaded) */}
+                {drawingPages.length > 1 && (
+                  <select
+                    value={multiPageMode}
+                    onChange={(e) =>
+                      setMultiPageMode(e.target.value as 'per_page_memory' | 'multi_page_all')
+                    }
+                    className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-2 text-xs font-semibold text-indigo-800 focus:border-indigo-400 focus:outline-none md:py-1.5"
+                    title="Choose how multi-page drawings are analyzed"
+                  >
+                    <option value="per_page_memory">1-by-1 Page + Memory (Best)</option>
+                    <option value="multi_page_all">All Pages in 1 Call</option>
+                  </select>
+                )}
 
                 {/* Auto-Balloon CTA */}
                 <button
@@ -2124,6 +2245,17 @@ export default function App() {
                   <FileText className="h-3.5 w-3.5 text-slate-500" />
                   PDF
                 </button>
+                {lastRunDiagnostics && (
+                  <button
+                    type="button"
+                    onClick={() => setDiagnosticsOpen(true)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-2 text-xs font-semibold text-amber-800 transition-colors hover:bg-amber-100 md:py-1.5"
+                    title="Inspect PDF snapping stats, dropped hallucinations, drift & output JSON"
+                  >
+                    <Activity className="h-3.5 w-3.5 text-amber-600" />
+                    Run Log
+                  </button>
+                )}
                 <button
                   type="button"
                   data-tour="export-excel"
@@ -2982,6 +3114,118 @@ export default function App() {
                   );
                 })
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Auto-Balloon Run Log & Output Diagnostics Modal */}
+      {diagnosticsOpen && lastRunDiagnostics && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4"
+          onClick={() => setDiagnosticsOpen(false)}
+        >
+          <div
+            className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">Auto-Balloon Output &amp; Snap Diagnostics</h2>
+                <p className="text-xs text-slate-500">
+                  Mode: <strong>{lastRunDiagnostics.mode}</strong> · {lastRunDiagnostics.pageCount} page(s) ·{' '}
+                  {lastRunDiagnostics.totalBalloons} balloons
+                  {lastRunDiagnostics.lastExportPdfBytes
+                    ? ` · Last PDF: ${(lastRunDiagnostics.lastExportPdfBytes / (1024 * 1024)).toFixed(2)} MB`
+                    : ''}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(JSON.stringify(lastRunDiagnostics, null, 2));
+                    showToast('Copied diagnostics JSON to clipboard!');
+                  }}
+                  className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Copy JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const blob = new Blob([JSON.stringify(lastRunDiagnostics, null, 2)], {
+                      type: 'application/json',
+                    });
+                    const u = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = u;
+                    a.download = `AutoBalloon_Diagnostics_${(header.partNo || 'run').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`;
+                    a.click();
+                    setTimeout(() => URL.revokeObjectURL(u), 3000);
+                  }}
+                  className="rounded-lg bg-blue-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-blue-700"
+                >
+                  Download JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDiagnosticsOpen(false)}
+                  className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+              {lastRunDiagnostics.pages.map((pg) => (
+                <div key={pg.pageIndex} className="rounded-xl border border-slate-200 p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-bold text-slate-900">Sheet {pg.pageIndex + 1}</span>
+                    <div className="flex flex-wrap gap-1.5 text-[11px]">
+                      <span className="rounded bg-slate-100 px-2 py-0.5 font-medium text-slate-700">
+                        PDF Text Items: {pg.pdfTextCount}
+                      </span>
+                      <span className="rounded bg-blue-50 px-2 py-0.5 font-semibold text-blue-700">
+                        Raw AI: {pg.rawAiCount}
+                      </span>
+                      <span className="rounded bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                        Snapped: {pg.snappedCount} (avg drift {pg.avgDriftNorm})
+                      </span>
+                      <span className="rounded bg-amber-50 px-2 py-0.5 font-semibold text-amber-800">
+                        Dropped ECN/Notes: {pg.droppedEcnOrNotesCount}
+                      </span>
+                      <span className="rounded bg-rose-50 px-2 py-0.5 font-semibold text-rose-700">
+                        Dropped Hallucinations: {pg.droppedHallucinationCount}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto rounded-lg border border-slate-100 bg-slate-50 p-2 font-mono text-[11px]">
+                    {pg.events.length === 0 ? (
+                      <div className="text-slate-400">No detections on this sheet (clean empty sheet).</div>
+                    ) : (
+                      pg.events.map((ev, i) => (
+                        <div key={i} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/60 py-1 last:border-none">
+                          <span className="font-semibold text-slate-800">{ev.rawText}</span>
+                          <span
+                            className={
+                              ev.action === 'snapped'
+                                ? 'text-emerald-700'
+                                : ev.action === 'kept_unsnapped'
+                                  ? 'text-slate-500'
+                                  : 'text-rose-600'
+                            }
+                          >
+                            {ev.action}
+                            {ev.driftNorm != null ? ` (drift ${ev.driftNorm} -> "${ev.matchedPdfText}")` : ''}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         </div>
