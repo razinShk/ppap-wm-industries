@@ -121,7 +121,11 @@ Return ONLY valid JSON (no markdown fences, no commentary):
     "suggestedToolingCostPerPc": 45,
     "suggestedPackagingPerPc": 35,
     "recommendedMaterialLeadDays": 2,
-    "recommendedOutsourceDays": 0
+    "recommendedOutsourceDays": 0,
+    "suggestedFixtureCost": 25000,
+    "suggestedDieCost": 0,
+    "suggestedGaugeCost": 8000,
+    "suggestedPpapFee": 12000
   }
 }
 
@@ -131,6 +135,42 @@ RULES:
 3. If weightKg is printed in the title block, use that exact number; otherwise estimate realistic raw billet/forging weight in kg from the overall dimensions.
 4. "complexity" must be "Low", "Medium", or "High". "severity" must be "high", "medium", or "low".
 5. "machineType" should be one of: "CNC Turning", "HMC Milling", "VMC / Drilling", "Cylindrical Grinding", "Heat Treatment".`;
+
+function buildAnalyzeRfqPrompt(shopContext?: any, pageCount = 1) {
+  const machines = Array.isArray(shopContext?.machines) ? shopContext.machines : [];
+  const benchmarks = Array.isArray(shopContext?.benchmarks) ? shopContext.benchmarks : [];
+  const shopSection =
+    machines.length > 0 || benchmarks.length > 0
+      ? `\n\nPLANT SHOP-FLOOR CONTEXT (USE THESE REAL MACHINES & CALIBRATED BENCHMARKS WHEN ESTIMATING):\n` +
+        (machines.length > 0
+          ? `Available Machines: ${JSON.stringify(
+              machines.map((m: any) => ({
+                code: m.machine_code,
+                name: m.machine_name,
+                type: m.machine_type,
+                oee: m.efficiency_pct,
+              }))
+            )}\n`
+          : '') +
+        (benchmarks.length > 0
+          ? `Calibrated Shop-Floor Time Benchmarks: ${JSON.stringify(
+              benchmarks.slice(0, 15).map((b: any) => ({
+                op: b.operation_type,
+                machineType: b.machine_type,
+                avgSetupMins: b.avg_setup_mins,
+                avgCycleMins: b.avg_cycle_mins,
+                samples: b.sample_count,
+              }))
+            )}\n`
+          : '')
+      : '';
+
+  return `${ANALYZE_RFQ_PROMPT}${
+    pageCount > 1
+      ? `\n\nMULTI-PAGE DRAWING NOTE: You are viewing ${pageCount} sheets of the SAME engineering drawing. Combine ALL views, sections, details, cavities, tolerances, and title block notes across ALL ${pageCount} pages into one unified DFM review and machining routing.`
+      : ''
+  }${shopSection}`;
+}
 
 function buildMapBalloonsPrompt(partName: string, steps: any[], balloons: any[], hasImage: boolean) {
   return `You are a senior CNC manufacturing & QA engineer at WM Industries performing precision BALLOON-TO-OPERATION MAPPING for PPAP Control Plan & PFMEA generation.
@@ -209,21 +249,22 @@ function safeModel(m: unknown): string {
 
 // Different Replicate models name their image field differently:
 //  google/*  -> images ;  openai/* & others -> image_input (+ max_completion_tokens)
-function buildModelInput(model: string, prompt: string, imageDataUrl?: string) {
+function buildModelInput(model: string, prompt: string, images?: string[]) {
   const input: Record<string, unknown> = { prompt };
+  const validImgs = Array.isArray(images) ? images.filter(Boolean) : [];
   if (model.startsWith("google/")) {
-    if (imageDataUrl) input.images = [imageDataUrl];
+    if (validImgs.length > 0) input.images = validImgs;
   } else {
     input.system_prompt = "You are a precise engineering assistant. Reply with ONLY the requested valid JSON, no markdown fences.";
     input.temperature = 0.1;
     input.max_completion_tokens = 16000;
-    if (imageDataUrl) input.image_input = [imageDataUrl];
+    if (validImgs.length > 0) input.image_input = validImgs;
   }
   return input;
 }
 
-async function startPrediction(token: string, prompt: string, imageDataUrl: string | undefined, model: string) {
-  const input = buildModelInput(model, prompt, imageDataUrl);
+async function startPrediction(token: string, prompt: string, images: string[] | undefined, model: string) {
+  const input = buildModelInput(model, prompt, images);
 
   let createRes: Response | null = null;
   for (let retry = 0; retry < 3; retry++) {
@@ -268,7 +309,7 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json();
-    const { action = "start", mode = "extract_pfd", imageDataUrl, pfdText, steps, balloons, partName, predictionId } = body;
+    const { action = "start", mode = "extract_pfd", imageDataUrl, imageDataUrls, shopContext, pfdText, steps, balloons, partName, predictionId } = body;
     const model = safeModel(body.model);
 
     if (action === "poll") {
@@ -295,23 +336,28 @@ Deno.serve(async (req: Request) => {
     }
 
     let prompt = EXTRACT_PFD_PROMPT;
-    let img: string | undefined = imageDataUrl;
+    let imgs: string[] = imageDataUrl ? [imageDataUrl] : [];
 
     if (mode === "extract_pfd" && pfdText) {
       prompt = `${EXTRACT_PFD_PROMPT}\n\nProcess Flow Text/CSV:\n${pfdText}`;
-      img = undefined;
+      imgs = [];
     } else if (mode === "map_balloons") {
       prompt = buildMapBalloonsPrompt(partName || "", steps || [], balloons || [], Boolean(imageDataUrl));
-      img = imageDataUrl || undefined;
+      imgs = imageDataUrl ? [imageDataUrl] : [];
     } else if (mode === "generate_pfd_from_drawing") {
       prompt = GENERATE_PFD_FROM_DRAWING_PROMPT;
-      img = imageDataUrl;
+      imgs = imageDataUrl ? [imageDataUrl] : [];
     } else if (mode === "analyze_rfq") {
-      prompt = ANALYZE_RFQ_PROMPT;
-      img = imageDataUrl;
+      imgs =
+        Array.isArray(imageDataUrls) && imageDataUrls.length > 0
+          ? imageDataUrls.slice(0, 5)
+          : imageDataUrl
+            ? [imageDataUrl]
+            : [];
+      prompt = buildAnalyzeRfqPrompt(shopContext, imgs.length);
     }
 
-    const prediction = await startPrediction(token, prompt, img, model);
+    const prediction = await startPrediction(token, prompt, imgs, model);
     return new Response(
       JSON.stringify({ status: prediction.status, predictionId: prediction.id }),
       { status: 200, headers: { ...corsHeaders, "Content-Type": "application/json" } }

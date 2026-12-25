@@ -554,17 +554,43 @@ export interface RfqAnalysisResult {
     suggestedPackagingPerPc: number;
     recommendedMaterialLeadDays: number;
     recommendedOutsourceDays: number;
+    suggestedFixtureCost: number;
+    suggestedDieCost: number;
+    suggestedGaugeCost: number;
+    suggestedPpapFee: number;
   };
 }
 
+export interface RfqShopContext {
+  machines?: Array<{
+    machine_code: string;
+    machine_name: string;
+    machine_type: string;
+    efficiency_pct?: number;
+  }>;
+  benchmarks?: Array<{
+    operation_type: string;
+    machine_type: string;
+    avg_setup_mins: number;
+    avg_cycle_mins: number;
+    sample_count: number;
+  }>;
+}
+
 export async function analyzeRfqFromDrawingAI(
-  imageDataUrl: string
+  imageDataUrlOrPages: string | string[],
+  shopContext?: RfqShopContext
 ): Promise<RfqAnalysisResult> {
   const startedAt = Date.now();
+  const pages = Array.isArray(imageDataUrlOrPages)
+    ? imageDataUrlOrPages.slice(0, 5)
+    : [imageDataUrlOrPages];
   try {
     const data = await callProcessFlowEdge({
       mode: 'analyze_rfq',
-      imageDataUrl,
+      imageDataUrl: pages[0],
+      imageDataUrls: pages,
+      shopContext,
     });
     const pi = data?.partInfo || {};
     const complexityRaw = String(pi.complexity || 'Medium');
@@ -611,6 +637,10 @@ export async function analyzeRfqFromDrawingAI(
       suggestedPackagingPerPc: Math.max(0, Number(ch.suggestedPackagingPerPc) || 30),
       recommendedMaterialLeadDays: Math.max(0, Number(ch.recommendedMaterialLeadDays) || 2),
       recommendedOutsourceDays: Math.max(0, Number(ch.recommendedOutsourceDays) || 0),
+      suggestedFixtureCost: Math.max(0, Number(ch.suggestedFixtureCost) || 18000),
+      suggestedDieCost: Math.max(0, Number(ch.suggestedDieCost) || 0),
+      suggestedGaugeCost: Math.max(0, Number(ch.suggestedGaugeCost) || 6500),
+      suggestedPpapFee: Math.max(0, Number(ch.suggestedPpapFee) || 10000),
     };
 
     logAiCall({
@@ -619,7 +649,11 @@ export async function analyzeRfqFromDrawingAI(
       endpoint: 'ppap-process-flow',
       partNo: partInfo.partNo,
       partName: partInfo.partName,
-      requestSummary: { mode: 'analyze_rfq', hasImage: true },
+      requestSummary: {
+        mode: 'analyze_rfq',
+        pageCount: pages.length,
+        hasBenchmarks: Boolean(shopContext?.benchmarks?.length),
+      },
       responseSummary: {
         dfmRisksCount: dfmRisks.length,
         operationsCount: operations.length,
@@ -635,7 +669,7 @@ export async function analyzeRfqFromDrawingAI(
       featureName: 'RFQ Quote Agent (DFM & Costing)',
       aiModel: getSelectedAiModel(),
       endpoint: 'ppap-process-flow',
-      requestSummary: { mode: 'analyze_rfq', hasImage: true },
+      requestSummary: { mode: 'analyze_rfq', pageCount: pages.length },
       status: 'failed',
       errorMessage: err?.message || String(err),
       durationMs: Date.now() - startedAt,

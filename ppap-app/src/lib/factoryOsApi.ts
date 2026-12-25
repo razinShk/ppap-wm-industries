@@ -628,3 +628,97 @@ export async function logWorkerTimeAndCalibrate(opts: {
     });
   }
 }
+
+// ============================================================
+// RFQ Quote Persistence & Pipeline (mfg_rfqs)
+// ============================================================
+
+export type MfgRfqStatus = 'draft' | 'sent' | 'negotiation' | 'won' | 'lost';
+
+export interface MfgRfqRecord {
+  id: string;
+  company_key: string;
+  quote_no: string;
+  revision: number;
+  status: MfgRfqStatus;
+  customer_name: string;
+  part_no: string;
+  part_name: string;
+  material: string;
+  rfq_qty: number;
+  currency: 'INR' | 'USD';
+  unit_price: number;
+  total_price: number;
+  nre_total: number;
+  est_ship_date?: string | null;
+  payload: Record<string, any>;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export async function listMfgRfqs(companyKey: string = WM_COMPANY_KEY): Promise<MfgRfqRecord[]> {
+  const key = companyKey || WM_COMPANY_KEY;
+  const { data, error } = await supabase
+    .from('mfg_rfqs')
+    .select('*')
+    .eq('company_key', key)
+    .order('updated_at', { ascending: false })
+    .limit(50);
+  if (error) throw error;
+  return (data as MfgRfqRecord[]) || [];
+}
+
+export async function saveMfgRfq(
+  record: Omit<MfgRfqRecord, 'id' | 'created_at' | 'updated_at'> & { id?: string | null }
+): Promise<MfgRfqRecord> {
+  const row = {
+    company_key: record.company_key || WM_COMPANY_KEY,
+    quote_no: record.quote_no,
+    revision: record.revision ?? 0,
+    status: record.status || 'draft',
+    customer_name: record.customer_name || '',
+    part_no: record.part_no || '',
+    part_name: record.part_name || '',
+    material: record.material || '',
+    rfq_qty: Math.max(1, Math.round(record.rfq_qty || 1)),
+    currency: record.currency || 'INR',
+    unit_price: Number(record.unit_price) || 0,
+    total_price: Number(record.total_price) || 0,
+    nre_total: Number(record.nre_total) || 0,
+    est_ship_date: record.est_ship_date || null,
+    payload: record.payload || {},
+    updated_at: new Date().toISOString(),
+  };
+
+  if (record.id) {
+    const { data, error } = await supabase
+      .from('mfg_rfqs')
+      .update(row)
+      .eq('id', record.id)
+      .select('*')
+      .single();
+    if (error) throw error;
+    return data as MfgRfqRecord;
+  }
+
+  const { data, error } = await supabase
+    .from('mfg_rfqs')
+    .insert(row)
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data as MfgRfqRecord;
+}
+
+export async function updateMfgRfqStatus(id: string, status: MfgRfqStatus): Promise<void> {
+  const { error } = await supabase
+    .from('mfg_rfqs')
+    .update({ status, updated_at: new Date().toISOString() })
+    .eq('id', id);
+  if (error) throw error;
+}
+
+export async function deleteMfgRfq(id: string): Promise<void> {
+  const { error } = await supabase.from('mfg_rfqs').delete().eq('id', id);
+  if (error) throw error;
+}

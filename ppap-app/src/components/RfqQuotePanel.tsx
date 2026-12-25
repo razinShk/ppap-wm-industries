@@ -6,22 +6,26 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
+  CopyPlus,
   Cpu,
   Download,
   FileText,
+  FolderKanban,
   Layers,
   Loader2,
   Plus,
   ReceiptText,
   RefreshCw,
+  Save,
   ShieldAlert,
   Sparkles,
   Trash2,
   Upload,
   Wrench,
+  X,
 } from 'lucide-react';
 import type { PlantSettings } from '../types';
-import { renderDrawingFile } from '../lib/pdfRenderer';
+import { renderDrawingFiles } from '../lib/pdfRenderer';
 import {
   analyzeRfqFromDrawingAI,
   type RfqAnalysisResult,
@@ -30,10 +34,16 @@ import {
 } from '../lib/supabase';
 import {
   confirmPurchaseOrderAndSchedule,
+  deleteMfgRfq,
   fetchFactoryOsState,
+  listMfgRfqs,
+  saveMfgRfq,
   simulateOrderAtp,
+  updateMfgRfqStatus,
   type FactoryOsState,
   type MfgMachine,
+  type MfgRfqRecord,
+  type MfgRfqStatus,
   type OrderAtpSimulation,
 } from '../lib/factoryOsApi';
 
@@ -52,6 +62,16 @@ const MACHINE_TYPES = [
   'VMC / Drilling',
   'Cylindrical Grinding',
   'Heat Treatment',
+];
+
+const INCOTERMS = ['EXW Plant', 'FOB', 'CIF', 'DAP'];
+const PAYMENT_TERMS = ['Net 30 Days', 'Net 45 Days', 'Net 60 Days', '50% Adv / 50% Dispatch', '100% Against Proforma'];
+const RFQ_STATUSES: Array<{ value: MfgRfqStatus; label: string; cls: string }> = [
+  { value: 'draft', label: 'Draft', cls: 'bg-slate-100 text-slate-700' },
+  { value: 'sent', label: 'Sent', cls: 'bg-sky-100 text-sky-800' },
+  { value: 'negotiation', label: 'Negotiation', cls: 'bg-amber-100 text-amber-800' },
+  { value: 'won', label: 'Won', cls: 'bg-emerald-100 text-emerald-800' },
+  { value: 'lost', label: 'Lost', cls: 'bg-rose-100 text-rose-700' },
 ];
 
 const GLASS_CARD =
@@ -126,6 +146,10 @@ const SAMPLE_RFQ_RESULT: RfqAnalysisResult = {
     suggestedPackagingPerPc: 35,
     recommendedMaterialLeadDays: 2,
     recommendedOutsourceDays: 0,
+    suggestedFixtureCost: 28000,
+    suggestedDieCost: 0,
+    suggestedGaugeCost: 8500,
+    suggestedPpapFee: 12000,
   },
 };
 
@@ -166,10 +190,15 @@ interface QtyQuoteBreakdown {
   setupPerPc: number;
   machiningPerPc: number;
   extrasPerPc: number;
+  amortizedNrePerPc: number;
   subtotalPerPc: number;
   marginPerPc: number;
   unitPrice: number;
-  totalPrice: number;
+  partsTotal: number;
+  upfrontNreTotal: number;
+  taxableTotal: number;
+  taxAmount: number;
+  grandTotal: number;
   atp: OrderAtpSimulation | null;
 }
 
@@ -186,7 +215,17 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   const [factoryState, setFactoryState] = useState<FactoryOsState | null>(null);
   const [loadingFactory, setLoadingFactory] = useState(false);
 
-  const [drawingPreviewUrl, setDrawingPreviewUrl] = useState<string | null>(null);
+  // Saved RFQs Pipeline State
+  const [savedRfqs, setSavedRfqs] = useState<MfgRfqRecord[]>([]);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [activeRfqId, setActiveRfqId] = useState<string | null>(null);
+  const [rfqRevision, setRfqRevision] = useState<number>(0);
+  const [rfqStatus, setRfqStatus] = useState<MfgRfqStatus>('draft');
+  const [savingRfq, setSavingRfq] = useState(false);
+
+  // Multi-page drawing state (up to 5 pages)
+  const [drawingPages, setDrawingPages] = useState<string[]>([]);
+  const [activePreviewPage, setActivePreviewPage] = useState(0);
   const [drawingFileName, setDrawingFileName] = useState<string>('');
   const [analyzing, setAnalyzing] = useState(false);
   const [hasQuote, setHasQuote] = useState(false);
@@ -213,7 +252,30 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   const [materialLeadDays, setMaterialLeadDays] = useState<number>(2);
   const [outsourceDays, setOutsourceDays] = useState<number>(0);
 
+  // One-Time NRE / Tooling Charges
+  const [fixtureCost, setFixtureCost] = useState<number>(25000);
+  const [dieCost, setDieCost] = useState<number>(0);
+  const [gaugeCost, setGaugeCost] = useState<number>(8000);
+  const [ppapFee, setPpapFee] = useState<number>(12000);
+  const [nreMode, setNreMode] = useState<'upfront' | 'amortized'>('upfront');
+
+  // Tax & Commercial Terms
+  const [taxPct, setTaxPct] = useState<number>(18);
+  const [hsnCode, setHsnCode] = useState<string>('8483');
+  const [incoterm, setIncoterm] = useState<string>('EXW Plant');
+  const [paymentTerms, setPaymentTerms] = useState<string>('Net 30 Days');
+
   const sym = currency === 'INR' ? '₹' : '$';
+  const totalNre = fixtureCost + dieCost + gaugeCost + ppapFee;
+
+  async function refreshSavedRfqs() {
+    try {
+      const list = await listMfgRfqs(companyKey);
+      setSavedRfqs(list);
+    } catch {
+      // ignore if offline
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -222,12 +284,11 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       .then((st) => {
         if (active) setFactoryState(st);
       })
-      .catch(() => {
-        // fallback gracefully if tables not seeded
-      })
+      .catch(() => {})
       .finally(() => {
         if (active) setLoadingFactory(false);
       });
+    void refreshSavedRfqs();
     return () => {
       active = false;
     };
@@ -245,16 +306,38 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     setPackagingPerPc(+(res.costHints.suggestedPackagingPerPc * fx).toFixed(2));
     setMaterialLeadDays(res.costHints.recommendedMaterialLeadDays);
     setOutsourceDays(res.costHints.recommendedOutsourceDays);
+    setFixtureCost(Math.round(res.costHints.suggestedFixtureCost * fx));
+    setDieCost(Math.round(res.costHints.suggestedDieCost * fx));
+    setGaugeCost(Math.round(res.costHints.suggestedGaugeCost * fx));
+    setPpapFee(Math.round(res.costHints.suggestedPpapFee * fx));
     setHasQuote(true);
   }
 
-  async function runAnalysisOnImage(dataUrl: string) {
+  async function runAnalysisOnPages(pages: string[]) {
+    if (pages.length === 0) return;
     setAnalyzing(true);
     try {
-      const res = await analyzeRfqFromDrawingAI(dataUrl);
+      const shopContext = factoryState
+        ? {
+            machines: factoryState.machines.map((m) => ({
+              machine_code: m.machine_code,
+              machine_name: m.machine_name,
+              machine_type: m.machine_type,
+              efficiency_pct: m.efficiency_pct,
+            })),
+            benchmarks: factoryState.benchmarks.map((b) => ({
+              operation_type: b.operation_type,
+              machine_type: b.machine_type,
+              avg_setup_mins: b.avg_setup_mins,
+              avg_cycle_mins: b.avg_cycle_mins,
+              sample_count: b.sample_count,
+            })),
+          }
+        : undefined;
+      const res = await analyzeRfqFromDrawingAI(pages, shopContext);
       applyAnalysisResult(res);
       onToast(
-        `RFQ analyzed: ${res.dfmRisks.length} DFM checks & ${res.operations.length} machining ops estimated.`
+        `Analyzed ${pages.length} sheet(s): ${res.dfmRisks.length} DFM checks & ${res.operations.length} machining ops.`
       );
     } catch (err: any) {
       onError(err?.message || 'Failed to analyze RFQ drawing');
@@ -263,34 +346,55 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     }
   }
 
-  async function handleFileUpload(file: File | null | undefined) {
-    if (!file) return;
+  async function handleFileUpload(files: FileList | File[] | null | undefined) {
+    const list = files ? Array.from(files) : [];
+    if (list.length === 0) return;
     try {
       setAnalyzing(true);
-      const rendered = await renderDrawingFile(file, file.name);
-      setDrawingPreviewUrl(rendered.dataUrl);
-      setDrawingFileName(file.name);
+      const { pages, truncated } = await renderDrawingFiles(list, 5);
+      if (pages.length === 0) {
+        setAnalyzing(false);
+        return;
+      }
+      const urls = pages.map((p) => p.dataUrl);
+      setDrawingPages(urls);
+      setActivePreviewPage(0);
+      setDrawingFileName(list.length === 1 ? list[0].name : `${list[0].name} (+${list.length - 1} more)`);
+      setActiveRfqId(null);
+      setRfqRevision(0);
+      setRfqStatus('draft');
       setQuoteNo(`RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`);
-      await runAnalysisOnImage(rendered.dataUrl);
+      if (truncated) {
+        onToast('Loaded first 5 drawing sheets for RFQ analysis.');
+      }
+      await runAnalysisOnPages(urls);
     } catch (err: any) {
       setAnalyzing(false);
-      onError(err?.message || 'Could not read drawing file');
+      onError(err?.message || 'Could not read drawing file(s)');
     }
   }
 
   function handleLoadSample() {
-    setDrawingPreviewUrl(null);
+    setDrawingPages([]);
+    setActivePreviewPage(0);
     setDrawingFileName('Sample_84101200_Base_Eye.pdf');
+    setActiveRfqId(null);
+    setRfqRevision(0);
+    setRfqStatus('draft');
     setQuoteNo(`RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`);
     applyAnalysisResult(SAMPLE_RFQ_RESULT);
-    onToast('Loaded sample Base Eye RFQ with DFM risks & live Factory OS capacity pricing.');
+    onToast('Loaded sample Base Eye RFQ with DFM risks, NRE & live Factory OS capacity pricing.');
   }
 
   function handleClear() {
-    setDrawingPreviewUrl(null);
+    setDrawingPages([]);
+    setActivePreviewPage(0);
     setDrawingFileName('');
     setDfmRisks([]);
     setOperations([]);
+    setActiveRfqId(null);
+    setRfqRevision(0);
+    setRfqStatus('draft');
     setHasQuote(false);
   }
 
@@ -325,10 +429,15 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     }
     const setupPerPc = totalSetupCost / safeQty;
     const extrasPerPc = outsourceCostPerPc + toolingCostPerPc + packagingPerPc;
-    const subtotalPerPc = materialPerPc + setupPerPc + machiningPerPc + extrasPerPc;
+    const amortizedNrePerPc = nreMode === 'amortized' ? totalNre / safeQty : 0;
+    const subtotalPerPc = materialPerPc + setupPerPc + machiningPerPc + extrasPerPc + amortizedNrePerPc;
     const marginPerPc = subtotalPerPc * (marginPct / 100);
     const unitPrice = subtotalPerPc + marginPerPc;
-    const totalPrice = unitPrice * safeQty;
+    const partsTotal = unitPrice * safeQty;
+    const upfrontNreTotal = nreMode === 'upfront' ? totalNre : 0;
+    const taxableTotal = partsTotal + upfrontNreTotal;
+    const taxAmount = taxableTotal * (taxPct / 100);
+    const grandTotal = taxableTotal + taxAmount;
 
     const atp =
       factoryState && operations.length > 0
@@ -356,10 +465,15 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       setupPerPc,
       machiningPerPc,
       extrasPerPc,
+      amortizedNrePerPc,
       subtotalPerPc,
       marginPerPc,
       unitPrice,
-      totalPrice,
+      partsTotal,
+      upfrontNreTotal,
+      taxableTotal,
+      taxAmount,
+      grandTotal,
       atp,
     };
   }
@@ -389,6 +503,12 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       marginPct,
       materialLeadDays,
       outsourceDays,
+      fixtureCost,
+      dieCost,
+      gaugeCost,
+      ppapFee,
+      nreMode,
+      taxPct,
       factoryState,
     ]
   );
@@ -410,6 +530,12 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       marginPct,
       materialLeadDays,
       outsourceDays,
+      fixtureCost,
+      dieCost,
+      gaugeCost,
+      ppapFee,
+      nreMode,
+      taxPct,
       factoryState,
     ]
   );
@@ -426,6 +552,108 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
   }
 
+  async function handleSaveQuote(asNewRevision = false, forcedStatus?: MfgRfqStatus) {
+    if (!activeBreakdown) return;
+    setSavingRfq(true);
+    try {
+      const nextRev = asNewRevision ? rfqRevision + 1 : rfqRevision;
+      const statusToSave = forcedStatus || rfqStatus;
+      const saved = await saveMfgRfq({
+        id: asNewRevision ? null : activeRfqId,
+        company_key: companyKey,
+        quote_no: quoteNo,
+        revision: nextRev,
+        status: statusToSave,
+        customer_name: partInfo.customerName,
+        part_no: partInfo.partNo,
+        part_name: partInfo.partName,
+        material: partInfo.material,
+        rfq_qty: rfqQty,
+        currency,
+        unit_price: +activeBreakdown.unitPrice.toFixed(2),
+        total_price: +activeBreakdown.grandTotal.toFixed(2),
+        nre_total: +totalNre.toFixed(2),
+        est_ship_date: activeBreakdown.atp?.estimatedShipDate
+          ? activeBreakdown.atp.estimatedShipDate.toISOString().slice(0, 10)
+          : null,
+        payload: {
+          drawingFileName,
+          partInfo,
+          dfmRisks,
+          operations,
+          rateOverrides,
+          materialRatePerKg,
+          scrapAllowancePct,
+          outsourceCostPerPc,
+          toolingCostPerPc,
+          packagingPerPc,
+          marginPct,
+          materialLeadDays,
+          outsourceDays,
+          fixtureCost,
+          dieCost,
+          gaugeCost,
+          ppapFee,
+          nreMode,
+          taxPct,
+          hsnCode,
+          incoterm,
+          paymentTerms,
+        },
+      });
+      setActiveRfqId(saved.id);
+      setRfqRevision(saved.revision);
+      setRfqStatus(saved.status);
+      await refreshSavedRfqs();
+      onToast(
+        asNewRevision
+          ? `Saved ${saved.quote_no} Rev ${saved.revision} to RFQ Pipeline.`
+          : `Saved ${saved.quote_no} (Rev ${saved.revision}) to Supabase.`
+      );
+    } catch (err: any) {
+      onError(err?.message || 'Failed to save RFQ');
+    } finally {
+      setSavingRfq(false);
+    }
+  }
+
+  function handleLoadSavedRfq(rec: MfgRfqRecord) {
+    const p = rec.payload || {};
+    setActiveRfqId(rec.id);
+    setQuoteNo(rec.quote_no);
+    setRfqRevision(rec.revision || 0);
+    setRfqStatus(rec.status || 'draft');
+    setCurrency(rec.currency === 'USD' ? 'USD' : 'INR');
+    setRfqQty(rec.rfq_qty || 150);
+    setDrawingFileName(p.drawingFileName || '');
+    setDrawingPages([]);
+    setActivePreviewPage(0);
+    if (p.partInfo) setPartInfo(p.partInfo);
+    if (Array.isArray(p.dfmRisks)) setDfmRisks(p.dfmRisks);
+    if (Array.isArray(p.operations)) setOperations(p.operations);
+    setRateOverrides(p.rateOverrides || {});
+    if (p.materialRatePerKg != null) setMaterialRatePerKg(Number(p.materialRatePerKg));
+    if (p.scrapAllowancePct != null) setScrapAllowancePct(Number(p.scrapAllowancePct));
+    if (p.outsourceCostPerPc != null) setOutsourceCostPerPc(Number(p.outsourceCostPerPc));
+    if (p.toolingCostPerPc != null) setToolingCostPerPc(Number(p.toolingCostPerPc));
+    if (p.packagingPerPc != null) setPackagingPerPc(Number(p.packagingPerPc));
+    if (p.marginPct != null) setMarginPct(Number(p.marginPct));
+    if (p.materialLeadDays != null) setMaterialLeadDays(Number(p.materialLeadDays));
+    if (p.outsourceDays != null) setOutsourceDays(Number(p.outsourceDays));
+    if (p.fixtureCost != null) setFixtureCost(Number(p.fixtureCost));
+    if (p.dieCost != null) setDieCost(Number(p.dieCost));
+    if (p.gaugeCost != null) setGaugeCost(Number(p.gaugeCost));
+    if (p.ppapFee != null) setPpapFee(Number(p.ppapFee));
+    if (p.nreMode === 'amortized' || p.nreMode === 'upfront') setNreMode(p.nreMode);
+    if (p.taxPct != null) setTaxPct(Number(p.taxPct));
+    if (p.hsnCode) setHsnCode(String(p.hsnCode));
+    if (p.incoterm) setIncoterm(String(p.incoterm));
+    if (p.paymentTerms) setPaymentTerms(String(p.paymentTerms));
+    setHasQuote(true);
+    setPipelineOpen(false);
+    onToast(`Loaded ${rec.quote_no} Rev ${rec.revision} (${rec.part_no || rec.part_name})`);
+  }
+
   function handleDownloadQuotePdf() {
     if (!activeBreakdown) return;
     const doc = new jsPDF({ unit: 'pt', format: 'a4' });
@@ -436,18 +664,34 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
 
     // Warm header band
     doc.setFillColor(246, 240, 231);
-    doc.rect(0, 0, 595, 92, 'F');
+    doc.rect(0, 0, 595, 96, 'F');
     doc.setTextColor(31, 41, 55);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(18);
-    doc.text(supplier, 40, 38);
+    doc.text(supplier, 40, 36);
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(10);
+    doc.setFontSize(9.5);
     doc.setTextColor(100, 116, 139);
-    doc.text('COMMERCIAL QUOTATION & DFM REVIEW', 40, 56);
-    doc.text(`Quote No: ${quoteNo}   |   Date: ${new Date().toLocaleDateString('en-IN')}   |   Valid: 30 Days`, 40, 74);
+    doc.text('COMMERCIAL QUOTATION & DFM REVIEW', 40, 54);
+    doc.text(
+      `Quote No: ${quoteNo} (Rev ${rfqRevision})  |  Date: ${new Date().toLocaleDateString('en-IN')}  |  Valid: 30 Days`,
+      40,
+      72
+    );
+    doc.text(`HSN: ${hsnCode || '-'}  |  Incoterms: ${incoterm}  |  Payment: ${paymentTerms}`, 40, 86);
 
-    let y = 118;
+    let y = 116;
+    // Embed Page 1 drawing thumbnail on top-right if present
+    if (drawingPages[0]) {
+      try {
+        doc.setDrawColor(229, 221, 210);
+        doc.rect(420, 108, 135, 86);
+        doc.addImage(drawingPages[0], 'PNG', 422, 110, 131, 82, undefined, 'FAST');
+      } catch {
+        // ignore if image format unsupported
+      }
+    }
+
     doc.setTextColor(15, 23, 42);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
@@ -456,25 +700,28 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(9.5);
     doc.text(`Customer: ${partInfo.customerName || 'Valued Customer'}`, 40, y);
-    doc.text(`Part No: ${partInfo.partNo || '-'} (Rev ${partInfo.drawingRev || '00'})`, 310, y);
-    y += 15;
+    y += 14;
+    doc.text(`Part No: ${partInfo.partNo || '-'} (Drg Rev ${partInfo.drawingRev || '00'})`, 40, y);
+    y += 14;
     doc.text(`Part Name: ${partInfo.partName || '-'}`, 40, y);
-    doc.text(`Material: ${partInfo.material || '-'} (${partInfo.weightKg} kg)`, 310, y);
+    y += 14;
+    doc.text(`Material: ${partInfo.material || '-'} (${partInfo.weightKg} kg raw)`, 40, y);
 
     // Price Breaks Table
-    y += 28;
+    y = Math.max(y + 26, drawingPages[0] ? 210 : y + 26);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.text('Quantity Price Breaks & Capacity-Verified Delivery', 40, y);
-    y += 14;
+    y += 12;
     doc.setFillColor(194, 109, 58);
     doc.rect(40, y, 515, 22, 'F');
     doc.setTextColor(255, 255, 255);
-    doc.setFontSize(9);
-    doc.text('Batch Qty', 50, y + 14);
-    doc.text('Unit Price', 145, y + 14);
-    doc.text('Total Quote Value', 265, y + 14);
-    doc.text('Est. Ship Date', 420, y + 14);
+    doc.setFontSize(8.8);
+    doc.text('Batch Qty', 48, y + 14);
+    doc.text('Unit Price', 120, y + 14);
+    doc.text('Parts Total', 220, y + 14);
+    doc.text(`Grand Total (incl. ${taxPct}% Tax)`, 325, y + 14);
+    doc.text('Est. Ship Date', 470, y + 14);
     y += 22;
 
     doc.setTextColor(30, 41, 59);
@@ -484,23 +731,58 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
         doc.setFillColor(250, 247, 242);
         doc.rect(40, y, 515, 20, 'F');
       }
-      doc.text(`${bq.qty} pcs`, 50, y + 13);
-      doc.text(fmtPdf(bq.unitPrice), 145, y + 13);
-      doc.text(fmtPdf(bq.totalPrice), 265, y + 13);
-      doc.text(fmtDate(bq.atp?.estimatedShipDate), 420, y + 13);
+      doc.text(`${bq.qty} pcs`, 48, y + 13);
+      doc.text(fmtPdf(bq.unitPrice), 120, y + 13);
+      doc.text(fmtPdf(bq.partsTotal), 220, y + 13);
+      doc.text(fmtPdf(bq.grandTotal), 325, y + 13);
+      doc.text(fmtDate(bq.atp?.estimatedShipDate), 470, y + 13);
       y += 20;
     });
 
+    // NRE One-Time Charges Schedule
+    if (totalNre > 0) {
+      y += 20;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(10.5);
+      doc.text(
+        `One-Time NRE & Tooling Charges (${
+          nreMode === 'upfront' ? 'Billed Separately Upfront' : 'Amortized into Unit Price'
+        })`,
+        40,
+        y
+      );
+      y += 14;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      const nreLines = [
+        fixtureCost > 0 ? `HMC / CNC Locator Fixture: ${fmtPdf(fixtureCost)}` : null,
+        dieCost > 0 ? `Forging Die / Pattern: ${fmtPdf(dieCost)}` : null,
+        gaugeCost > 0 ? `Special Gauges & Tooling: ${fmtPdf(gaugeCost)}` : null,
+        ppapFee > 0 ? `PPAP Level 3 & CMM Qualification: ${fmtPdf(ppapFee)}` : null,
+      ].filter(Boolean) as string[];
+      nreLines.forEach((line) => {
+        doc.text(`• ${line}`, 48, y);
+        y += 13;
+      });
+      doc.setFont('helvetica', 'bold');
+      doc.text(`Total NRE: ${fmtPdf(totalNre)}`, 48, y);
+      y += 10;
+    }
+
     // Operations Summary
-    y += 22;
+    y += 16;
+    if (y > 680) {
+      doc.addPage();
+      y = 50;
+    }
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
+    doc.setFontSize(10.5);
     doc.text('Planned Manufacturing Routing', 40, y);
     y += 14;
     doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
+    doc.setFontSize(8.8);
     operations.forEach((op) => {
-      if (y > 740) {
+      if (y > 750) {
         doc.addPage();
         y = 50;
       }
@@ -509,46 +791,60 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
         45,
         y
       );
-      y += 14;
+      y += 13;
     });
 
     // DFM Notes
     if (dfmRisks.length > 0) {
-      y += 16;
+      y += 14;
       if (y > 700) {
         doc.addPage();
         y = 50;
       }
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(11);
+      doc.setFontSize(10.5);
       doc.text('DFM & Manufacturability Notes', 40, y);
       y += 14;
       doc.setFont('helvetica', 'normal');
-      doc.setFontSize(8.8);
+      doc.setFontSize(8.5);
       dfmRisks.forEach((r) => {
-        if (y > 750) {
+        if (y > 745) {
           doc.addPage();
           y = 50;
         }
         const line = `[${r.severity.toUpperCase()}] ${r.feature}: ${r.recommendation || r.risk}`;
         const wrapped = doc.splitTextToSize(line, 505);
         doc.text(wrapped, 45, y);
-        y += wrapped.length * 12 + 4;
+        y += wrapped.length * 11 + 4;
       });
     }
 
-    // Footer
+    // Authorized Signatory & Footer
+    if (y > 740) {
+      doc.addPage();
+      y = 60;
+    } else {
+      y = Math.max(y + 22, 748);
+    }
+    doc.setDrawColor(214, 211, 209);
+    doc.line(40, y, 555, y);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9);
+    doc.setTextColor(31, 41, 55);
+    doc.text(`For ${supplier}`, 40, y + 16);
+    doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(120, 113, 108);
+    doc.text('Authorized Signatory · Commercial & Estimation', 40, y + 30);
     doc.text(
-      `Generated by ${supplier} RFQ Quote Agent · Taxes & freight extra as applicable · Delivery subject to PO confirmation.`,
+      `Terms: ${incoterm} · ${paymentTerms} · Tax ${taxPct}% · Delivery subject to PO confirmation.`,
       40,
-      812
+      816
     );
 
     const safePart = (partInfo.partNo || 'Quote').replace(/[^a-zA-Z0-9_-]/g, '_');
-    doc.save(`${quoteNo}_${safePart}.pdf`);
-    onToast(`Downloaded Customer Quote PDF (${quoteNo}_${safePart}.pdf)`);
+    doc.save(`${quoteNo}_Rev${rfqRevision}_${safePart}.pdf`);
+    onToast(`Downloaded Customer Quote PDF (${quoteNo}_Rev${rfqRevision}_${safePart}.pdf)`);
   }
 
   async function handleConvertToPo() {
@@ -570,10 +866,11 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
         materialLeadDays,
         outsourceDays,
         priority: 'normal',
-        notes: `Converted from ${quoteNo} · Quoted ${fmtMoney(activeBreakdown.unitPrice)}/pc (${fmtMoney(activeBreakdown.totalPrice)} total).`,
+        notes: `Converted from ${quoteNo} Rev ${rfqRevision} · Quoted ${fmtMoney(activeBreakdown.unitPrice)}/pc (Grand Total ${fmtMoney(activeBreakdown.grandTotal)} incl. ${taxPct}% tax).`,
         simulation: activeBreakdown.atp,
       });
-      onToast(`Converted ${quoteNo} → ${poNumber} and scheduled on Factory OS machines!`);
+      await handleSaveQuote(false, 'won');
+      onToast(`Converted ${quoteNo} → ${poNumber}, marked Won & scheduled in Factory OS!`);
       onConvertedToPo();
     } catch (err: any) {
       onError(err?.message || 'Failed to convert quote to PO');
@@ -616,15 +913,16 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] text-[#1F242D]">
-      {/* Hidden File Input */}
+    <div className="relative flex h-full flex-col overflow-hidden bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] text-[#1F242D]">
+      {/* Hidden File Input (supports multi-page PDF or up to 5 images) */}
       <input
         ref={fileInputRef}
         type="file"
+        multiple
         accept=".pdf,image/png,image/jpeg,image/webp"
         className="hidden"
         onChange={(e) => {
-          void handleFileUpload(e.target.files?.[0]);
+          void handleFileUpload(e.target.files);
           e.target.value = '';
         }}
       />
@@ -642,16 +940,16 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                   RFQ Quote Agent · {companyName}
                 </h1>
                 <span className="rounded-full border border-[#C26D3A]/25 bg-[#C26D3A]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#A35629]">
-                  DFM + Live Shop-Floor Capacity
+                  Multi-Page DFM + Live Capacity
                 </span>
                 {factoryState && (
                   <span className="rounded-full border border-emerald-200 bg-emerald-50/90 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                    {factoryState.machines.length} Machines Linked
+                    {factoryState.machines.length} Machines · {factoryState.benchmarks.length} Benchmarks
                   </span>
                 )}
               </div>
               <p className="text-xs text-[#6B7280]">
-                Upload a 2D drawing PDF/PNG for instant DFM risk review, CNC cycle-time costing, multi-qty price breaks &amp; capacity-verified ship dates.
+                Upload up to 5 drawing sheets (PDF/PNG) for grounded DFM review, NRE + GST costing, revision tracking &amp; capacity-verified ship dates.
               </p>
             </div>
           </div>
@@ -664,30 +962,67 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#C26D3A] to-[#D9824E] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-105 disabled:opacity-50"
             >
               {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
-              Upload Drawing (PDF / PNG)
+              Upload Drawing (1–5 pgs)
             </button>
 
-            {drawingPreviewUrl && (
+            <button
+              type="button"
+              onClick={() => setPipelineOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/85 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white"
+            >
+              <FolderKanban className="h-3.5 w-3.5 text-[#C26D3A]" />
+              Saved RFQs ({savedRfqs.length})
+            </button>
+
+            {hasQuote && (
+              <>
+                <button
+                  type="button"
+                  disabled={savingRfq}
+                  onClick={() => void handleSaveQuote(false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50/90 px-3 py-2 text-xs font-semibold text-emerald-800 shadow-2xs transition hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  {savingRfq ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
+                  {activeRfqId ? `Update Rev ${rfqRevision}` : 'Save Quote'}
+                </button>
+                {activeRfqId && (
+                  <button
+                    type="button"
+                    disabled={savingRfq}
+                    onClick={() => void handleSaveQuote(true)}
+                    className="inline-flex items-center gap-1 rounded-xl border border-white/90 bg-white/85 px-2.5 py-2 text-xs font-semibold text-[#374151] shadow-2xs hover:bg-white"
+                    title="Save as next revision (keeps previous revision in history)"
+                  >
+                    <CopyPlus className="h-3.5 w-3.5 text-[#C26D3A]" />
+                    New Rev
+                  </button>
+                )}
+              </>
+            )}
+
+            {drawingPages.length > 0 && (
               <button
                 type="button"
                 disabled={analyzing}
-                onClick={() => void runAnalysisOnImage(drawingPreviewUrl)}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white disabled:opacity-50"
+                onClick={() => void runAnalysisOnPages(drawingPages)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-2.5 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white disabled:opacity-50"
               >
                 <RefreshCw className={`h-3.5 w-3.5 text-[#C26D3A] ${analyzing ? 'animate-spin' : ''}`} />
                 Re-Analyze
               </button>
             )}
 
-            <button
-              type="button"
-              disabled={analyzing}
-              onClick={handleLoadSample}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white"
-            >
-              <Sparkles className="h-3.5 w-3.5 text-[#C26D3A]" />
-              Load Sample RFQ
-            </button>
+            {!hasQuote && (
+              <button
+                type="button"
+                disabled={analyzing}
+                onClick={handleLoadSample}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-[#C26D3A]" />
+                Sample RFQ
+              </button>
+            )}
 
             {hasQuote && (
               <button
@@ -711,10 +1046,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               <Loader2 className="h-8 w-8 animate-spin" />
             </div>
             <h2 className="mt-4 text-base font-bold text-[#1F242D]">
-              Analyzing Drawing for DFM Risks &amp; Machining Cost…
+              Analyzing {drawingPages.length > 1 ? `All ${drawingPages.length} Sheets` : 'Drawing'} for DFM &amp; Costing…
             </h2>
             <p className="mt-1.5 max-w-md text-xs text-[#6B7280]">
-              Reading tolerances, GD&amp;T, threads, surface finish, and material specs to estimate CNC operations, hourly rates, and real ship dates.
+              Checking tolerances, GD&amp;T, threads, cavities, and grounding cycle times against your Factory OS machines &amp; calibrated shop-floor benchmarks.
             </p>
           </div>
         ) : !hasQuote ? (
@@ -729,7 +1064,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
-                void handleFileUpload(e.dataTransfer.files?.[0]);
+                void handleFileUpload(e.dataTransfer.files);
               }}
               className={`${GLASS_CARD} flex cursor-pointer flex-col items-center justify-center border-2 border-dashed border-[#C26D3A]/35 p-12 text-center transition hover:border-[#C26D3A] hover:bg-white/90`}
             >
@@ -740,11 +1075,11 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                 Turn Customer RFQs into Ready Quotes in Minutes
               </h2>
               <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[#6B7280]">
-                Drop a 2D engineering drawing (PDF, PNG, or JPG) here. The Quote Agent reviews manufacturability risks, estimates CNC setup &amp; cycle times using your live Factory OS machines, calculates multi-quantity price breaks, and verifies the exact ship date.
+                Drop a single or multi-page 2D engineering drawing (PDF up to 5 pages, PNG, or JPG). The Quote Agent combines all sheets for DFM risk review, grounds cycle times in your live Factory OS benchmarks, computes NRE + GST + multi-qty breaks, and saves revisions to Supabase.
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 <span className="rounded-xl bg-gradient-to-r from-[#C26D3A] to-[#D9824E] px-4 py-2 text-xs font-semibold text-white shadow-sm">
-                  Select Drawing File
+                  Select Drawing File(s)
                 </span>
                 <button
                   type="button"
@@ -756,6 +1091,18 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                 >
                   Try Instant Sample RFQ
                 </button>
+                {savedRfqs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setPipelineOpen(true);
+                    }}
+                    className="rounded-xl border border-[#C26D3A]/30 bg-[#C26D3A]/10 px-4 py-2 text-xs font-semibold text-[#A35629] hover:bg-[#C26D3A]/15"
+                  >
+                    Open Saved RFQs ({savedRfqs.length})
+                  </button>
+                )}
               </div>
             </div>
 
@@ -763,18 +1110,18 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               {[
                 {
                   icon: ShieldAlert,
-                  title: 'Instant DFM Review',
-                  desc: 'Flags tight ISO fits, deep holes, fine Ra, and fixture risks before you quote.',
+                  title: 'Multi-Page DFM Review',
+                  desc: 'Reads up to 5 sheets together so sections, cavities & tight ISO fits are never missed.',
                 },
                 {
                   icon: Cpu,
-                  title: 'Live Machine Hourly Rates',
-                  desc: 'Auto-matches operations to your Factory OS machines, OEE & hourly rates.',
+                  title: 'Benchmark-Grounded Costing',
+                  desc: 'Links live Factory OS hourly rates, calibrated worker times, NRE tooling & GST.',
                 },
                 {
                   icon: Calendar,
-                  title: 'Capacity-Verified Ship Date',
-                  desc: 'Checks live idle slots on your shop floor and converts won quotes to POs in 1 click.',
+                  title: 'Saved Pipeline → Live PO',
+                  desc: 'Track Draft/Sent/Won revisions in Supabase and convert won quotes to POs in 1 click.',
                 },
               ].map((card) => (
                 <div key={card.title} className={`${GLASS_CARD} p-4`}>
@@ -789,50 +1136,83 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             {/* LEFT COLUMN: Drawing Preview + Part Metadata + DFM Risks */}
             <div className="space-y-4 lg:col-span-4">
-              {drawingPreviewUrl && (
+              {drawingPages.length > 0 && (
                 <div className={`${GLASS_CARD} overflow-hidden p-3`}>
-                  <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[#374151]">
+                  <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#374151]">
                     <span className="inline-flex items-center gap-1.5 truncate">
-                      <FileText className="h-3.5 w-3.5 text-[#C26D3A]" />
-                      {drawingFileName || 'Uploaded Drawing'}
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-[#C26D3A]" />
+                      <span className="truncate">{drawingFileName || 'Uploaded Drawing'}</span>
                     </span>
-                    <span className="rounded-full bg-[#FAF7F2] px-2 py-0.5 text-[10px] text-[#6B7280]">
-                      Page 1
+                    <span className="shrink-0 rounded-full bg-[#FAF7F2] px-2 py-0.5 text-[10px] text-[#6B7280]">
+                      {drawingPages.length} sheet{drawingPages.length > 1 ? 's' : ''}
                     </span>
                   </div>
                   <div className="overflow-hidden rounded-xl border border-[#E7DFD3] bg-white">
                     <img
-                      src={drawingPreviewUrl}
-                      alt="Uploaded RFQ Drawing"
+                      src={drawingPages[activePreviewPage] || drawingPages[0]}
+                      alt={`Uploaded RFQ Drawing Sheet ${activePreviewPage + 1}`}
                       className="max-h-52 w-full object-contain"
                     />
                   </div>
+                  {drawingPages.length > 1 && (
+                    <div className="mt-2 flex flex-wrap gap-1.5">
+                      {drawingPages.map((_, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => setActivePreviewPage(idx)}
+                          className={`rounded-lg px-2.5 py-1 text-[10px] font-bold transition ${
+                            idx === activePreviewPage
+                              ? 'bg-[#C26D3A] text-white'
+                              : 'bg-[#FAF7F2] text-[#4B5563] hover:bg-[#EFE7DA]'
+                          }`}
+                        >
+                          Sheet {idx + 1}
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
               {/* Part & RFQ Info */}
               <div className={`${GLASS_CARD} p-4`}>
-                <div className="mb-3 flex items-center justify-between">
+                <div className="mb-3 flex items-center justify-between gap-2">
                   <h2 className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#1F242D] uppercase">
                     <Layers className="h-3.5 w-3.5 text-[#C26D3A]" />
                     Part &amp; RFQ Metadata
                   </h2>
-                  <span
-                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
-                      partInfo.complexity === 'High'
-                        ? 'bg-rose-100 text-rose-700'
-                        : partInfo.complexity === 'Low'
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-amber-100 text-amber-800'
-                    }`}
-                  >
-                    {partInfo.complexity} Complexity
-                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={rfqStatus}
+                      onChange={(e) => setRfqStatus(e.target.value as MfgRfqStatus)}
+                      className="rounded-full border border-[#E5DDD2] bg-white px-2 py-0.5 text-[10px] font-bold text-[#374151]"
+                    >
+                      {RFQ_STATUSES.map((s) => (
+                        <option key={s.value} value={s.value}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        partInfo.complexity === 'High'
+                          ? 'bg-rose-100 text-rose-700'
+                          : partInfo.complexity === 'Low'
+                            ? 'bg-emerald-100 text-emerald-700'
+                            : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {partInfo.complexity}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2.5 text-xs">
                   <div>
-                    <label className="text-[10px] font-semibold text-[#6B7280]">Quote No.</label>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">
+                      Quote No. (Rev {rfqRevision})
+                    </label>
                     <input
                       value={quoteNo}
                       onChange={(e) => setQuoteNo(e.target.value)}
@@ -956,7 +1336,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               </div>
             </div>
 
-            {/* CENTER COLUMN: Machining Operations + Costing Parameters */}
+            {/* CENTER COLUMN: Machining Operations + Costing + NRE + Commercial Terms */}
             <div className="space-y-4 lg:col-span-4">
               {/* Operations & Cycle Time Table */}
               <div className={`${GLASS_CARD} p-4`}>
@@ -1104,6 +1484,11 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                           setOutsourceCostPerPc(+(outsourceCostPerPc * factor).toFixed(2));
                           setToolingCostPerPc(+(toolingCostPerPc * factor).toFixed(2));
                           setPackagingPerPc(+(packagingPerPc * factor).toFixed(2));
+                          setFixtureCost(Math.round(fixtureCost * factor));
+                          setDieCost(Math.round(dieCost * factor));
+                          setGaugeCost(Math.round(gaugeCost * factor));
+                          setPpapFee(Math.round(ppapFee * factor));
+                          setTaxPct(cur === 'USD' ? 0 : 18);
                           setRateOverrides({});
                         }}
                         className={`rounded-lg px-2.5 py-0.5 transition ${
@@ -1209,6 +1594,125 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* One-Time NRE & Commercial Terms */}
+              <div className={`${GLASS_CARD} p-4`}>
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <h2 className="text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                    One-Time NRE &amp; Commercial Terms
+                  </h2>
+                  <div className="inline-flex rounded-xl border border-[#E5DDD2] bg-[#FAF7F2] p-0.5 text-[10px] font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setNreMode('upfront')}
+                      className={`rounded-lg px-2 py-0.5 transition ${
+                        nreMode === 'upfront' ? 'bg-white text-[#C26D3A] shadow-2xs' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      Upfront
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setNreMode('amortized')}
+                      className={`rounded-lg px-2 py-0.5 transition ${
+                        nreMode === 'amortized' ? 'bg-white text-[#C26D3A] shadow-2xs' : 'text-[#6B7280]'
+                      }`}
+                    >
+                      Amortize
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Fixture / Jig ({sym})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={fixtureCost}
+                      onChange={(e) => setFixtureCost(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Forging Die ({sym})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={dieCost}
+                      onChange={(e) => setDieCost(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Special Gauges ({sym})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={gaugeCost}
+                      onChange={(e) => setGaugeCost(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">PPAP L3 / CMM ({sym})</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={ppapFee}
+                      onChange={(e) => setPpapFee(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">GST / Tax (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="40"
+                      value={taxPct}
+                      onChange={(e) => setTaxPct(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">HSN Code</label>
+                    <input
+                      value={hsnCode}
+                      onChange={(e) => setHsnCode(e.target.value)}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Incoterms</label>
+                    <select
+                      value={incoterm}
+                      onChange={(e) => setIncoterm(e.target.value)}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2 py-1.5 text-xs font-medium"
+                    >
+                      {INCOTERMS.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Payment Terms</label>
+                    <select
+                      value={paymentTerms}
+                      onChange={(e) => setPaymentTerms(e.target.value)}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2 py-1.5 text-xs font-medium"
+                    >
+                      {PAYMENT_TERMS.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              </div>
             </div>
 
             {/* RIGHT COLUMN: Live Quote Summary, Price Breaks, ATP Ship Date & Actions */}
@@ -1220,17 +1724,13 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <span className="text-[10px] font-bold tracking-wider text-[#C26D3A] uppercase">
-                          Customer-Ready Quote
+                          Customer-Ready Quote · Rev {rfqRevision}
                         </span>
                         <div className="mt-1 flex items-baseline gap-2">
                           <span className="text-3xl font-extrabold tracking-tight text-[#1F242D]">
                             {fmtMoney(activeBreakdown.unitPrice)}
                           </span>
                           <span className="text-xs font-medium text-[#6B7280]">/ piece</span>
-                        </div>
-                        <div className="mt-1 text-xs font-semibold text-[#374151]">
-                          Total ({activeBreakdown.qty} pcs):{' '}
-                          <span className="text-[#C26D3A]">{fmtMoney(activeBreakdown.totalPrice)}</span>
                         </div>
                       </div>
 
@@ -1246,8 +1746,32 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                       </div>
                     </div>
 
+                    {/* Commercial Totals Breakdown */}
+                    <div className="mt-3 space-y-1 rounded-2xl border border-[#ECE4D9] bg-[#FAF7F2]/90 p-3 text-xs">
+                      <div className="flex justify-between text-[#4B5563]">
+                        <span>Parts Subtotal ({activeBreakdown.qty} pcs)</span>
+                        <span className="font-semibold text-[#1F242D]">{fmtMoney(activeBreakdown.partsTotal)}</span>
+                      </div>
+                      {activeBreakdown.upfrontNreTotal > 0 && (
+                        <div className="flex justify-between text-[#4B5563]">
+                          <span>One-Time NRE (Upfront)</span>
+                          <span className="font-semibold text-[#1F242D]">
+                            {fmtMoney(activeBreakdown.upfrontNreTotal)}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between text-[#4B5563]">
+                        <span>GST / Tax ({taxPct}%)</span>
+                        <span className="font-semibold text-[#1F242D]">{fmtMoney(activeBreakdown.taxAmount)}</span>
+                      </div>
+                      <div className="flex justify-between border-t border-[#E5DDD2] pt-1.5 text-sm font-extrabold text-[#1F242D]">
+                        <span>Grand Total</span>
+                        <span className="text-[#C26D3A]">{fmtMoney(activeBreakdown.grandTotal)}</span>
+                      </div>
+                    </div>
+
                     {/* Live Capacity-Verified Delivery */}
-                    <div className="mt-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/75 p-3">
+                    <div className="mt-3 rounded-2xl border border-emerald-200/80 bg-emerald-50/75 p-3">
                       <div className="flex items-center justify-between">
                         <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
                           <Calendar className="h-3.5 w-3.5" />
@@ -1320,8 +1844,11 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                           color: 'bg-indigo-500',
                         },
                         {
-                          label: 'Outsource + Tooling + Packing',
-                          value: activeBreakdown.extrasPerPc,
+                          label:
+                            nreMode === 'amortized'
+                              ? 'Extras + Amortized NRE'
+                              : 'Outsource + Tooling + Packing',
+                          value: activeBreakdown.extrasPerPc + activeBreakdown.amortizedNrePerPc,
                           color: 'bg-amber-500',
                         },
                         {
@@ -1385,7 +1912,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                                 {fmtMoney(bq.unitPrice)} /pc
                               </div>
                               <div className="text-[10px] font-medium text-[#4B5563]">
-                                Total {fmtMoney(bq.totalPrice)}
+                                Grand {fmtMoney(bq.grandTotal)}
                               </div>
                             </div>
                           </button>
@@ -1406,6 +1933,126 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
           </div>
         )}
       </div>
+
+      {/* Saved RFQs Pipeline Slide-Over Drawer */}
+      {pipelineOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-slate-900/35 backdrop-blur-[2px]"
+          onClick={() => setPipelineOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-md flex-col bg-[#FAF7F2] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#E5DDD2] bg-white/85 px-4 py-3.5 backdrop-blur-xl">
+              <div>
+                <h2 className="text-sm font-bold text-[#1F242D]">Saved RFQ Pipeline</h2>
+                <p className="text-[11px] text-[#6B7280]">
+                  Company-isolated quotes &amp; revisions stored in Supabase.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPipelineOpen(false)}
+                className="rounded-xl p-1.5 text-[#6B7280] hover:bg-[#EFE7DA]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2.5 overflow-y-auto p-3.5">
+              {savedRfqs.length === 0 ? (
+                <div className="flex h-48 flex-col items-center justify-center rounded-2xl border-2 border-dashed border-[#E5DDD2] bg-white/60 p-6 text-center">
+                  <FolderKanban className="h-7 w-7 text-[#C26D3A]/50" />
+                  <p className="mt-2 text-xs font-bold text-[#374151]">No Saved RFQs Yet</p>
+                  <p className="mt-1 text-[11px] text-[#6B7280]">
+                    Analyze a drawing (or load the sample RFQ) and click <strong>Save Quote</strong>.
+                  </p>
+                </div>
+              ) : (
+                savedRfqs.map((rec) => {
+                  const statusMeta =
+                    RFQ_STATUSES.find((s) => s.value === rec.status) || RFQ_STATUSES[0];
+                  const cSym = rec.currency === 'USD' ? '$' : '₹';
+                  return (
+                    <div
+                      key={rec.id}
+                      className="rounded-2xl border border-white/90 bg-white/85 p-3.5 shadow-sm transition hover:border-[#C26D3A]/40"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-extrabold text-[#1F242D]">
+                              {rec.quote_no}
+                            </span>
+                            <span className="rounded bg-[#FAF7F2] px-1.5 py-0.5 text-[10px] font-bold text-[#6B7280]">
+                              Rev {rec.revision}
+                            </span>
+                            <select
+                              value={rec.status}
+                              onChange={async (e) => {
+                                const next = e.target.value as MfgRfqStatus;
+                                try {
+                                  await updateMfgRfqStatus(rec.id, next);
+                                  await refreshSavedRfqs();
+                                  if (rec.id === activeRfqId) setRfqStatus(next);
+                                } catch (err: any) {
+                                  onError(err?.message || 'Failed to update status');
+                                }
+                              }}
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${statusMeta.cls}`}
+                            >
+                              {RFQ_STATUSES.map((s) => (
+                                <option key={s.value} value={s.value}>
+                                  {s.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="mt-1 truncate text-xs font-semibold text-[#374151]">
+                            {rec.part_no} · {rec.part_name || 'CNC Part'}
+                          </div>
+                          <div className="truncate text-[11px] text-[#6B7280]">
+                            {rec.customer_name || 'No customer'} · {rec.rfq_qty} pcs · {cSym}
+                            {Number(rec.unit_price || 0).toLocaleString('en-IN')}/pc
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleLoadSavedRfq(rec)}
+                            className="rounded-xl bg-[#C26D3A] px-2.5 py-1.5 text-[11px] font-semibold text-white hover:brightness-105"
+                          >
+                            Load
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await deleteMfgRfq(rec.id);
+                                if (rec.id === activeRfqId) setActiveRfqId(null);
+                                await refreshSavedRfqs();
+                                onToast(`Deleted ${rec.quote_no} Rev ${rec.revision}`);
+                              } catch (err: any) {
+                                onError(err?.message || 'Failed to delete RFQ');
+                              }
+                            }}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="Delete RFQ"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
