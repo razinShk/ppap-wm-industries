@@ -228,7 +228,9 @@ export const FactoryOsPanel: React.FC<Props> = ({
       );
       for (const alt of siblings) {
         const altBusy = state.scheduleSlots.some((s) => s.machine_id === alt.id && s.status !== 'completed');
-        const curSlotsCount = activeSlots.filter((s) => s.machine_id === curMach.id).length;
+        const curSlotsCount = state.scheduleSlots.filter(
+          (s) => s.machine_id === curMach.id && s.status !== 'completed'
+        ).length;
         if (!altBusy && curSlotsCount >= 2) {
           const durationMs = Math.max(3600000, new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime());
           const newStart = new Date();

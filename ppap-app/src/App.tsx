@@ -2120,6 +2120,8 @@ export default function App() {
 
       {/* Right Main Column */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {['drawing', 'pfd', 'pfmea_cp', 'package', 'compare'].includes(activeTab) && (
+          <>
         {/* Collapsible Upper Edit Bar (Click anywhere on top to open, centered arrow) */}
         <header
           data-tour="edit-bar-area"
@@ -2544,6 +2546,8 @@ export default function App() {
             )}
           </div>
         </div>
+          </>
+        )}
 
         {/* Main Workspace */}
       {activeTab === 'factory_os' && (
