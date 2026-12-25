@@ -502,6 +502,27 @@ export async function confirmPurchaseOrderAndSchedule(opts: {
   return { po: poData as MfgPurchaseOrder, wo: woData as MfgWorkOrder };
 }
 
+export async function updateScheduleSlotStatus(
+  slotId: string,
+  status: MfgScheduleSlot['status']
+): Promise<void> {
+  const patch: Record<string, any> = {
+    status,
+    updated_at: new Date().toISOString(),
+  };
+  if (status === 'setup' || status === 'running') {
+    patch.actual_start = new Date().toISOString();
+  }
+  if (status === 'completed') {
+    patch.actual_end = new Date().toISOString();
+  }
+  const { error } = await supabase
+    .from('mfg_schedule_slots')
+    .update(patch)
+    .eq('id', slotId);
+  if (error) throw error;
+}
+
 export async function rerouteScheduleSlot(
   slotId: string,
   newMachineId: string,
