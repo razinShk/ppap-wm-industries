@@ -517,6 +517,133 @@ export async function generatePfdFromDrawingAI(
   }
 }
 
+export interface RfqDfmRisk {
+  severity: 'high' | 'medium' | 'low';
+  feature: string;
+  risk: string;
+  recommendation: string;
+}
+
+export interface RfqOperationEstimate {
+  id: string;
+  opNo: string;
+  operationName: string;
+  machineType: string;
+  estSetupMins: number;
+  estCycleMinsPerPc: number;
+  toolingNote: string;
+  outsourced: boolean;
+}
+
+export interface RfqAnalysisResult {
+  partInfo: {
+    partNo: string;
+    partName: string;
+    customerName: string;
+    drawingRev: string;
+    material: string;
+    weightKg: number;
+    complexity: 'Low' | 'Medium' | 'High';
+  };
+  dfmRisks: RfqDfmRisk[];
+  operations: RfqOperationEstimate[];
+  costHints: {
+    suggestedMaterialRatePerKg: number;
+    suggestedOutsourceCostPerPc: number;
+    suggestedToolingCostPerPc: number;
+    suggestedPackagingPerPc: number;
+    recommendedMaterialLeadDays: number;
+    recommendedOutsourceDays: number;
+  };
+}
+
+export async function analyzeRfqFromDrawingAI(
+  imageDataUrl: string
+): Promise<RfqAnalysisResult> {
+  const startedAt = Date.now();
+  try {
+    const data = await callProcessFlowEdge({
+      mode: 'analyze_rfq',
+      imageDataUrl,
+    });
+    const pi = data?.partInfo || {};
+    const complexityRaw = String(pi.complexity || 'Medium');
+    const complexity: 'Low' | 'Medium' | 'High' =
+      complexityRaw === 'Low' || complexityRaw === 'High' ? complexityRaw : 'Medium';
+    const partInfo = {
+      partNo: String(pi.partNo || ''),
+      partName: String(pi.partName || ''),
+      customerName: String(pi.customerName || ''),
+      drawingRev: String(pi.drawingRev || '00'),
+      material: String(pi.material || 'SAE 1035 Forging'),
+      weightKg: Number(pi.weightKg) > 0 ? Number(pi.weightKg) : 8.5,
+      complexity,
+    };
+
+    const rawRisks = Array.isArray(data?.dfmRisks) ? data.dfmRisks : [];
+    const dfmRisks: RfqDfmRisk[] = rawRisks.map((r: any) => {
+      const sev = String(r.severity || 'medium').toLowerCase();
+      return {
+        severity: sev === 'high' || sev === 'low' ? sev : 'medium',
+        feature: String(r.feature || 'General Geometry'),
+        risk: String(r.risk || ''),
+        recommendation: String(r.recommendation || ''),
+      };
+    });
+
+    const rawOps = Array.isArray(data?.operations) ? data.operations : [];
+    const operations: RfqOperationEstimate[] = rawOps.map((o: any, idx: number) => ({
+      id: crypto.randomUUID(),
+      opNo: String(o.opNo || (idx + 2) * 10),
+      operationName: String(o.operationName || `Machining Op ${(idx + 2) * 10}`),
+      machineType: String(o.machineType || 'CNC Turning'),
+      estSetupMins: Math.max(5, Number(o.estSetupMins) || 30),
+      estCycleMinsPerPc: Math.max(0.5, Number(o.estCycleMinsPerPc) || 6),
+      toolingNote: String(o.toolingNote || ''),
+      outsourced: Boolean(o.outsourced),
+    }));
+
+    const ch = data?.costHints || {};
+    const costHints = {
+      suggestedMaterialRatePerKg: Math.max(0, Number(ch.suggestedMaterialRatePerKg) || 115),
+      suggestedOutsourceCostPerPc: Math.max(0, Number(ch.suggestedOutsourceCostPerPc) || 0),
+      suggestedToolingCostPerPc: Math.max(0, Number(ch.suggestedToolingCostPerPc) || 40),
+      suggestedPackagingPerPc: Math.max(0, Number(ch.suggestedPackagingPerPc) || 30),
+      recommendedMaterialLeadDays: Math.max(0, Number(ch.recommendedMaterialLeadDays) || 2),
+      recommendedOutsourceDays: Math.max(0, Number(ch.recommendedOutsourceDays) || 0),
+    };
+
+    logAiCall({
+      featureName: 'RFQ Quote Agent (DFM & Costing)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-process-flow',
+      partNo: partInfo.partNo,
+      partName: partInfo.partName,
+      requestSummary: { mode: 'analyze_rfq', hasImage: true },
+      responseSummary: {
+        dfmRisksCount: dfmRisks.length,
+        operationsCount: operations.length,
+        complexity: partInfo.complexity,
+      },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+
+    return { partInfo, dfmRisks, operations, costHints };
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'RFQ Quote Agent (DFM & Costing)',
+      aiModel: getSelectedAiModel(),
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'analyze_rfq', hasImage: true },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
+}
+
 export interface BalloonOpMappingResult {
   balloonNo: string;
   operationNo: string;

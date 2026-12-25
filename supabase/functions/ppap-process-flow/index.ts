@@ -81,6 +81,57 @@ PROCESS PLANNING RULES:
    - Move Accepted Material to Storage (symbol: "store", machine: "Finished Goods Store")
 5. "symbol" must be one of: "receipt", "manufacture", "handling", "outsourced", "store", "inspect", "manufacture_inspect", "outsourced_inspect".`;
 
+const ANALYZE_RFQ_PROMPT = `You are a senior CNC Manufacturing Estimator & DFM (Design for Manufacturability) Engineer.
+Analyze the attached 2D engineering drawing thoroughly (ALL views, sections, details, tolerances, GD&T, threads, deep holes, surface roughness Ra, heat-treatment/hardening notes, weight, and material in the title block).
+
+Perform a complete RFQ DFM Risk Review, Machining Operation & Cycle-Time Estimation, and Costing Baseline.
+Return ONLY valid JSON (no markdown fences, no commentary):
+{
+  "partInfo": {
+    "partNo": "84101200",
+    "partName": "BASE EYE Ø197 x Ø265 x Ø65 (MC)",
+    "customerName": "Customer Name if printed else blank",
+    "drawingRev": "00",
+    "material": "SAE 1035 Forging",
+    "weightKg": 12.5,
+    "complexity": "Medium"
+  },
+  "dfmRisks": [
+    {
+      "severity": "high",
+      "feature": "Cross Bore Ø65.1 +0.1/0 & ⊥ 0.10 A",
+      "risk": "Tight perpendicularity and bore tolerance require precision HMC locator fixture and Bore Gauge verification.",
+      "recommendation": "Use dedicated locator fixture on 4-axis HMC and 1/Hr CTQ Bore Gauge checks."
+    }
+  ],
+  "operations": [
+    {
+      "opNo": "20",
+      "operationName": "ID Rough & Finish Turning",
+      "machineType": "CNC Turning",
+      "estSetupMins": 35,
+      "estCycleMinsPerPc": 6.5,
+      "toolingNote": "CNMG rough + TNMG finish boring bar",
+      "outsourced": false
+    }
+  ],
+  "costHints": {
+    "suggestedMaterialRatePerKg": 115,
+    "suggestedOutsourceCostPerPc": 0,
+    "suggestedToolingCostPerPc": 45,
+    "suggestedPackagingPerPc": 35,
+    "recommendedMaterialLeadDays": 2,
+    "recommendedOutsourceDays": 0
+  }
+}
+
+RULES:
+1. Extract 3 to 7 REAL, drawing-specific DFM risks (flag tight tolerances <= 0.05mm or ISO fits like K7/H7/D10, deep holes L/D > 5 like Ø5 x 70 DEEP, special cavities like T-11A Sun Cavity, fine surface finish Ra <= 1.6, NPT/UNF/metric threads, or Induction Hardening / HRC requirements).
+2. Estimate realistic CNC setup minutes (20..90 min) and per-piece cycle minutes (1.5..35 min) for each machining operation required to make this part. Do NOT include Incoming, Marking, Final Inspection, or Storage as machining ops (only value-add machining & outsourced heat-treatment/coating).
+3. If weightKg is printed in the title block, use that exact number; otherwise estimate realistic raw billet/forging weight in kg from the overall dimensions.
+4. "complexity" must be "Low", "Medium", or "High". "severity" must be "high", "medium", or "low".
+5. "machineType" should be one of: "CNC Turning", "HMC Milling", "VMC / Drilling", "Cylindrical Grinding", "Heat Treatment".`;
+
 function buildMapBalloonsPrompt(partName: string, steps: any[], balloons: any[], hasImage: boolean) {
   return `You are a senior CNC manufacturing & QA engineer at WM Industries performing precision BALLOON-TO-OPERATION MAPPING for PPAP Control Plan & PFMEA generation.
 ${hasImage ? "LOOK CAREFULLY AT THE ATTACHED BALLOONED ENGINEERING DRAWING IMAGE! Locate EVERY red numbered balloon (#1, #2, ...) and trace its leader line to see the exact geometric feature on the part (counterbore depth vs cross-bore center-to-flat, one-side face C.D. vs cross-bore/tapping C.D., stem OD chamfer vs bore chamfer vs port chamfer, machined flat vs unmachined raw forging profile)." : ""}
@@ -254,6 +305,9 @@ Deno.serve(async (req: Request) => {
       img = imageDataUrl || undefined;
     } else if (mode === "generate_pfd_from_drawing") {
       prompt = GENERATE_PFD_FROM_DRAWING_PROMPT;
+      img = imageDataUrl;
+    } else if (mode === "analyze_rfq") {
+      prompt = ANALYZE_RFQ_PROMPT;
       img = imageDataUrl;
     }
 

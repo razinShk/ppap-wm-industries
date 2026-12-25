@@ -1,0 +1,1411 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { jsPDF } from 'jspdf';
+import {
+  AlertTriangle,
+  ArrowRight,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  Cpu,
+  Download,
+  FileText,
+  Layers,
+  Loader2,
+  Plus,
+  ReceiptText,
+  RefreshCw,
+  ShieldAlert,
+  Sparkles,
+  Trash2,
+  Upload,
+  Wrench,
+} from 'lucide-react';
+import type { PlantSettings } from '../types';
+import { renderDrawingFile } from '../lib/pdfRenderer';
+import {
+  analyzeRfqFromDrawingAI,
+  type RfqAnalysisResult,
+  type RfqDfmRisk,
+  type RfqOperationEstimate,
+} from '../lib/supabase';
+import {
+  confirmPurchaseOrderAndSchedule,
+  fetchFactoryOsState,
+  simulateOrderAtp,
+  type FactoryOsState,
+  type MfgMachine,
+  type OrderAtpSimulation,
+} from '../lib/factoryOsApi';
+
+interface RfqQuotePanelProps {
+  companyKey: string;
+  companyName: string;
+  plantSettings: PlantSettings | null;
+  onConvertedToPo: () => void;
+  onToast: (msg: string) => void;
+  onError: (msg: string) => void;
+}
+
+const MACHINE_TYPES = [
+  'CNC Turning',
+  'HMC Milling',
+  'VMC / Drilling',
+  'Cylindrical Grinding',
+  'Heat Treatment',
+];
+
+const GLASS_CARD =
+  'rounded-[22px] border border-white/85 bg-white/75 backdrop-blur-xl shadow-[0_8px_30px_rgba(120,96,72,0.08)]';
+
+const SAMPLE_RFQ_RESULT: RfqAnalysisResult = {
+  partInfo: {
+    partNo: '84101200',
+    partName: 'BASE EYE Ø197 x Ø265 x Ø65 (MC)',
+    customerName: 'Wipro Infrastructure Engineering',
+    drawingRev: '00',
+    material: 'SAE 1035 Forging',
+    weightKg: 14.2,
+    complexity: 'Medium',
+  },
+  dfmRisks: [
+    {
+      severity: 'high',
+      feature: 'Cross Bore Ø65.1 +0.1/0 & ⊥ 0.10 A',
+      risk: 'Tight perpendicularity to datum A requires precision HMC locator fixture and 100% first-piece CMM verification.',
+      recommendation: 'Machine on 4-axis HMC with dedicated datum-A locator fixture and 1/Hr Bore Gauge CTQ check.',
+    },
+    {
+      severity: 'medium',
+      feature: 'Counterbore Ø197 +0.1/0 & Internal R0.8',
+      risk: 'Heavy interrupted forging skin during rough ID boring can accelerate insert wear and chatter.',
+      recommendation: 'Use CNMG roughing pass with rigid damped boring bar followed by dedicated TNMG finish pass.',
+    },
+    {
+      severity: 'low',
+      feature: 'Grease Port M10x1.5 & Ø8.5 / Ø11 Drill Depth 13',
+      risk: 'Standard tapped port on curved boss face; risk of drill walk if not spot-faced first.',
+      recommendation: 'Spot-drill / flat-bottom entry before Ø8.5 drill and rigid M10x1.5 tap.',
+    },
+  ],
+  operations: [
+    {
+      id: 'sample-op-20',
+      opNo: '20',
+      operationName: 'ID Rough & Finish Turning (C-Bore Ø197)',
+      machineType: 'CNC Turning',
+      estSetupMins: 35,
+      estCycleMinsPerPc: 7.5,
+      toolingNote: 'CNMG rough + TNMG finish boring bar',
+      outsourced: false,
+    },
+    {
+      id: 'sample-op-30',
+      opNo: '30',
+      operationName: 'Total Length & Finish Cross Bore Ø65.1',
+      machineType: 'HMC Milling',
+      estSetupMins: 45,
+      estCycleMinsPerPc: 9.2,
+      toolingNote: 'Face mill + precision Ø65.1 fine boring head',
+      outsourced: false,
+    },
+    {
+      id: 'sample-op-40',
+      opNo: '40',
+      operationName: 'Grease Port Drilling & M10x1.5 Tapping',
+      machineType: 'VMC / Drilling',
+      estSetupMins: 25,
+      estCycleMinsPerPc: 3.4,
+      toolingNote: 'Spot drill + Ø8.5 carbide drill + M10x1.5 tap',
+      outsourced: false,
+    },
+  ],
+  costHints: {
+    suggestedMaterialRatePerKg: 118,
+    suggestedOutsourceCostPerPc: 0,
+    suggestedToolingCostPerPc: 48,
+    suggestedPackagingPerPc: 35,
+    recommendedMaterialLeadDays: 2,
+    recommendedOutsourceDays: 0,
+  },
+};
+
+function findBestMachineForType(machines: MfgMachine[], targetType: string): MfgMachine | null {
+  const active = machines.filter((m) => m.status !== 'offline' && m.status !== 'maintenance');
+  const pool = active.length > 0 ? active : machines;
+  if (pool.length === 0) return null;
+  const tLow = targetType.toLowerCase();
+  const match = pool.find((m) => {
+    const mLow = `${m.machine_type} ${m.machine_name}`.toLowerCase();
+    if (tLow.includes('hmc') || tLow.includes('mill')) return mLow.includes('hmc') || mLow.includes('mill');
+    if (tLow.includes('vmc') || tLow.includes('drill')) return mLow.includes('vmc') || mLow.includes('drill');
+    if (tLow.includes('heat') || tLow.includes('hard')) return mLow.includes('heat') || mLow.includes('hard');
+    if (tLow.includes('grind')) return mLow.includes('grind') || mLow.includes('turn');
+    return mLow.includes('turn') || mLow.includes('cnc');
+  });
+  return match || pool[0];
+}
+
+function defaultRateForType(machineType: string, currency: 'INR' | 'USD'): number {
+  const low = machineType.toLowerCase();
+  const inr =
+    low.includes('hmc') || low.includes('mill')
+      ? 1200
+      : low.includes('vmc') || low.includes('drill')
+        ? 750
+        : low.includes('grind')
+          ? 1100
+          : low.includes('heat')
+            ? 0
+            : 850;
+  return currency === 'USD' ? +(inr / 84).toFixed(2) : inr;
+}
+
+interface QtyQuoteBreakdown {
+  qty: number;
+  materialPerPc: number;
+  setupPerPc: number;
+  machiningPerPc: number;
+  extrasPerPc: number;
+  subtotalPerPc: number;
+  marginPerPc: number;
+  unitPrice: number;
+  totalPrice: number;
+  atp: OrderAtpSimulation | null;
+}
+
+export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
+  companyKey,
+  companyName,
+  plantSettings,
+  onConvertedToPo,
+  onToast,
+  onError,
+}) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [factoryState, setFactoryState] = useState<FactoryOsState | null>(null);
+  const [loadingFactory, setLoadingFactory] = useState(false);
+
+  const [drawingPreviewUrl, setDrawingPreviewUrl] = useState<string | null>(null);
+  const [drawingFileName, setDrawingFileName] = useState<string>('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [hasQuote, setHasQuote] = useState(false);
+  const [convertingPo, setConvertingPo] = useState(false);
+
+  // Editable RFQ Quote State
+  const [quoteNo, setQuoteNo] = useState(
+    () => `RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`
+  );
+  const [partInfo, setPartInfo] = useState<RfqAnalysisResult['partInfo']>(SAMPLE_RFQ_RESULT.partInfo);
+  const [dfmRisks, setDfmRisks] = useState<RfqDfmRisk[]>([]);
+  const [operations, setOperations] = useState<RfqOperationEstimate[]>([]);
+  const [rateOverrides, setRateOverrides] = useState<Record<string, number>>({});
+
+  // Costing Parameters
+  const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
+  const [rfqQty, setRfqQty] = useState<number>(150);
+  const [materialRatePerKg, setMaterialRatePerKg] = useState<number>(115);
+  const [scrapAllowancePct, setScrapAllowancePct] = useState<number>(5);
+  const [outsourceCostPerPc, setOutsourceCostPerPc] = useState<number>(0);
+  const [toolingCostPerPc, setToolingCostPerPc] = useState<number>(45);
+  const [packagingPerPc, setPackagingPerPc] = useState<number>(35);
+  const [marginPct, setMarginPct] = useState<number>(18);
+  const [materialLeadDays, setMaterialLeadDays] = useState<number>(2);
+  const [outsourceDays, setOutsourceDays] = useState<number>(0);
+
+  const sym = currency === 'INR' ? '₹' : '$';
+
+  useEffect(() => {
+    let active = true;
+    setLoadingFactory(true);
+    fetchFactoryOsState(companyKey)
+      .then((st) => {
+        if (active) setFactoryState(st);
+      })
+      .catch(() => {
+        // fallback gracefully if tables not seeded
+      })
+      .finally(() => {
+        if (active) setLoadingFactory(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [companyKey]);
+
+  function applyAnalysisResult(res: RfqAnalysisResult) {
+    setPartInfo(res.partInfo);
+    setDfmRisks(res.dfmRisks);
+    setOperations(res.operations);
+    setRateOverrides({});
+    const fx = currency === 'USD' ? 1 / 84 : 1;
+    setMaterialRatePerKg(+(res.costHints.suggestedMaterialRatePerKg * fx).toFixed(2));
+    setOutsourceCostPerPc(+(res.costHints.suggestedOutsourceCostPerPc * fx).toFixed(2));
+    setToolingCostPerPc(+(res.costHints.suggestedToolingCostPerPc * fx).toFixed(2));
+    setPackagingPerPc(+(res.costHints.suggestedPackagingPerPc * fx).toFixed(2));
+    setMaterialLeadDays(res.costHints.recommendedMaterialLeadDays);
+    setOutsourceDays(res.costHints.recommendedOutsourceDays);
+    setHasQuote(true);
+  }
+
+  async function runAnalysisOnImage(dataUrl: string) {
+    setAnalyzing(true);
+    try {
+      const res = await analyzeRfqFromDrawingAI(dataUrl);
+      applyAnalysisResult(res);
+      onToast(
+        `RFQ analyzed: ${res.dfmRisks.length} DFM checks & ${res.operations.length} machining ops estimated.`
+      );
+    } catch (err: any) {
+      onError(err?.message || 'Failed to analyze RFQ drawing');
+    } finally {
+      setAnalyzing(false);
+    }
+  }
+
+  async function handleFileUpload(file: File | null | undefined) {
+    if (!file) return;
+    try {
+      setAnalyzing(true);
+      const rendered = await renderDrawingFile(file, file.name);
+      setDrawingPreviewUrl(rendered.dataUrl);
+      setDrawingFileName(file.name);
+      setQuoteNo(`RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`);
+      await runAnalysisOnImage(rendered.dataUrl);
+    } catch (err: any) {
+      setAnalyzing(false);
+      onError(err?.message || 'Could not read drawing file');
+    }
+  }
+
+  function handleLoadSample() {
+    setDrawingPreviewUrl(null);
+    setDrawingFileName('Sample_84101200_Base_Eye.pdf');
+    setQuoteNo(`RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`);
+    applyAnalysisResult(SAMPLE_RFQ_RESULT);
+    onToast('Loaded sample Base Eye RFQ with DFM risks & live Factory OS capacity pricing.');
+  }
+
+  function handleClear() {
+    setDrawingPreviewUrl(null);
+    setDrawingFileName('');
+    setDfmRisks([]);
+    setOperations([]);
+    setHasQuote(false);
+  }
+
+  function getHourlyRate(op: RfqOperationEstimate): { rate: number; machine: MfgMachine | null } {
+    const matched = factoryState ? findBestMachineForType(factoryState.machines, op.machineType) : null;
+    if (rateOverrides[op.id] !== undefined) {
+      return { rate: rateOverrides[op.id], machine: matched };
+    }
+    if (op.outsourced || op.machineType.toLowerCase().includes('heat')) {
+      return { rate: 0, machine: matched };
+    }
+    if (matched && Number(matched.hourly_rate) > 0) {
+      const baseInr = Number(matched.hourly_rate);
+      return {
+        rate: currency === 'USD' ? +(baseInr / 84).toFixed(2) : baseInr,
+        machine: matched,
+      };
+    }
+    return { rate: defaultRateForType(op.machineType, currency), machine: matched };
+  }
+
+  function computeQuoteForQty(qty: number): QtyQuoteBreakdown {
+    const safeQty = Math.max(1, Math.round(qty || 1));
+    const materialPerPc = partInfo.weightKg * materialRatePerKg * (1 + scrapAllowancePct / 100);
+
+    let totalSetupCost = 0;
+    let machiningPerPc = 0;
+    for (const op of operations) {
+      const { rate } = getHourlyRate(op);
+      totalSetupCost += (op.estSetupMins / 60) * rate;
+      machiningPerPc += (op.estCycleMinsPerPc / 60) * rate;
+    }
+    const setupPerPc = totalSetupCost / safeQty;
+    const extrasPerPc = outsourceCostPerPc + toolingCostPerPc + packagingPerPc;
+    const subtotalPerPc = materialPerPc + setupPerPc + machiningPerPc + extrasPerPc;
+    const marginPerPc = subtotalPerPc * (marginPct / 100);
+    const unitPrice = subtotalPerPc + marginPerPc;
+    const totalPrice = unitPrice * safeQty;
+
+    const atp =
+      factoryState && operations.length > 0
+        ? simulateOrderAtp({
+            quantity: safeQty,
+            materialLeadDays,
+            outsourceDays,
+            operations: operations.map((o) => ({
+              opNo: o.opNo,
+              operationName: o.operationName,
+              machineType: o.machineType,
+              estSetupMins: o.estSetupMins,
+              estCycleMinsPerPc: o.estCycleMinsPerPc,
+            })),
+            machines: factoryState.machines,
+            existingSlots: factoryState.scheduleSlots,
+            benchmarks: factoryState.benchmarks,
+            useAiFastestRouting: true,
+          })
+        : null;
+
+    return {
+      qty: safeQty,
+      materialPerPc,
+      setupPerPc,
+      machiningPerPc,
+      extrasPerPc,
+      subtotalPerPc,
+      marginPerPc,
+      unitPrice,
+      totalPrice,
+      atp,
+    };
+  }
+
+  const priceBreakQtys = useMemo(() => {
+    const base = [50, 150, 500];
+    if (!base.includes(rfqQty) && rfqQty > 0) {
+      return [...base, rfqQty].sort((a, b) => a - b);
+    }
+    return base;
+  }, [rfqQty]);
+
+  const activeBreakdown = useMemo(
+    () => (hasQuote ? computeQuoteForQty(rfqQty) : null),
+    [
+      hasQuote,
+      rfqQty,
+      partInfo,
+      operations,
+      rateOverrides,
+      currency,
+      materialRatePerKg,
+      scrapAllowancePct,
+      outsourceCostPerPc,
+      toolingCostPerPc,
+      packagingPerPc,
+      marginPct,
+      materialLeadDays,
+      outsourceDays,
+      factoryState,
+    ]
+  );
+
+  const breakQuotes = useMemo(
+    () => (hasQuote ? priceBreakQtys.map((q) => computeQuoteForQty(q)) : []),
+    [
+      hasQuote,
+      priceBreakQtys,
+      partInfo,
+      operations,
+      rateOverrides,
+      currency,
+      materialRatePerKg,
+      scrapAllowancePct,
+      outsourceCostPerPc,
+      toolingCostPerPc,
+      packagingPerPc,
+      marginPct,
+      materialLeadDays,
+      outsourceDays,
+      factoryState,
+    ]
+  );
+
+  function fmtMoney(val: number): string {
+    return `${sym}${val.toLocaleString('en-IN', {
+      minimumFractionDigits: currency === 'USD' ? 2 : 0,
+      maximumFractionDigits: currency === 'USD' ? 2 : 0,
+    })}`;
+  }
+
+  function fmtDate(d?: Date | null): string {
+    if (!d) return 'TBD';
+    return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function handleDownloadQuotePdf() {
+    if (!activeBreakdown) return;
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' });
+    const supplier = plantSettings?.supplier_name || companyName || 'WM Industries';
+    const pdfCurrency = currency === 'INR' ? 'INR ' : 'USD ';
+    const fmtPdf = (v: number) =>
+      `${pdfCurrency}${v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    // Warm header band
+    doc.setFillColor(246, 240, 231);
+    doc.rect(0, 0, 595, 92, 'F');
+    doc.setTextColor(31, 41, 55);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(18);
+    doc.text(supplier, 40, 38);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10);
+    doc.setTextColor(100, 116, 139);
+    doc.text('COMMERCIAL QUOTATION & DFM REVIEW', 40, 56);
+    doc.text(`Quote No: ${quoteNo}   |   Date: ${new Date().toLocaleDateString('en-IN')}   |   Valid: 30 Days`, 40, 74);
+
+    let y = 118;
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Part & Customer Details', 40, y);
+    y += 16;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9.5);
+    doc.text(`Customer: ${partInfo.customerName || 'Valued Customer'}`, 40, y);
+    doc.text(`Part No: ${partInfo.partNo || '-'} (Rev ${partInfo.drawingRev || '00'})`, 310, y);
+    y += 15;
+    doc.text(`Part Name: ${partInfo.partName || '-'}`, 40, y);
+    doc.text(`Material: ${partInfo.material || '-'} (${partInfo.weightKg} kg)`, 310, y);
+
+    // Price Breaks Table
+    y += 28;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Quantity Price Breaks & Capacity-Verified Delivery', 40, y);
+    y += 14;
+    doc.setFillColor(194, 109, 58);
+    doc.rect(40, y, 515, 22, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(9);
+    doc.text('Batch Qty', 50, y + 14);
+    doc.text('Unit Price', 145, y + 14);
+    doc.text('Total Quote Value', 265, y + 14);
+    doc.text('Est. Ship Date', 420, y + 14);
+    y += 22;
+
+    doc.setTextColor(30, 41, 59);
+    doc.setFont('helvetica', 'normal');
+    breakQuotes.forEach((bq, idx) => {
+      if (idx % 2 === 1) {
+        doc.setFillColor(250, 247, 242);
+        doc.rect(40, y, 515, 20, 'F');
+      }
+      doc.text(`${bq.qty} pcs`, 50, y + 13);
+      doc.text(fmtPdf(bq.unitPrice), 145, y + 13);
+      doc.text(fmtPdf(bq.totalPrice), 265, y + 13);
+      doc.text(fmtDate(bq.atp?.estimatedShipDate), 420, y + 13);
+      y += 20;
+    });
+
+    // Operations Summary
+    y += 22;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.text('Planned Manufacturing Routing', 40, y);
+    y += 14;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(9);
+    operations.forEach((op) => {
+      if (y > 740) {
+        doc.addPage();
+        y = 50;
+      }
+      doc.text(
+        `Op ${op.opNo} · ${op.operationName} (${op.machineType}) — Setup ${op.estSetupMins}m, Cycle ${op.estCycleMinsPerPc}m/pc`,
+        45,
+        y
+      );
+      y += 14;
+    });
+
+    // DFM Notes
+    if (dfmRisks.length > 0) {
+      y += 16;
+      if (y > 700) {
+        doc.addPage();
+        y = 50;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.text('DFM & Manufacturability Notes', 40, y);
+      y += 14;
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.8);
+      dfmRisks.forEach((r) => {
+        if (y > 750) {
+          doc.addPage();
+          y = 50;
+        }
+        const line = `[${r.severity.toUpperCase()}] ${r.feature}: ${r.recommendation || r.risk}`;
+        const wrapped = doc.splitTextToSize(line, 505);
+        doc.text(wrapped, 45, y);
+        y += wrapped.length * 12 + 4;
+      });
+    }
+
+    // Footer
+    doc.setFontSize(8);
+    doc.setTextColor(120, 113, 108);
+    doc.text(
+      `Generated by ${supplier} RFQ Quote Agent · Taxes & freight extra as applicable · Delivery subject to PO confirmation.`,
+      40,
+      812
+    );
+
+    const safePart = (partInfo.partNo || 'Quote').replace(/[^a-zA-Z0-9_-]/g, '_');
+    doc.save(`${quoteNo}_${safePart}.pdf`);
+    onToast(`Downloaded Customer Quote PDF (${quoteNo}_${safePart}.pdf)`);
+  }
+
+  async function handleConvertToPo() {
+    if (!activeBreakdown || !activeBreakdown.atp) {
+      onError('Add at least one machining operation before converting to PO.');
+      return;
+    }
+    setConvertingPo(true);
+    try {
+      const poNumber = quoteNo.replace(/^RFQ/i, 'PO');
+      await confirmPurchaseOrderAndSchedule({
+        companyKey,
+        poNumber,
+        customerName: partInfo.customerName || 'Customer',
+        partNo: partInfo.partNo || 'PART-NEW',
+        partName: partInfo.partName || 'CNC Machined Component',
+        quantity: rfqQty,
+        materialSpec: partInfo.material || 'SAE 1035',
+        materialLeadDays,
+        outsourceDays,
+        priority: 'normal',
+        notes: `Converted from ${quoteNo} · Quoted ${fmtMoney(activeBreakdown.unitPrice)}/pc (${fmtMoney(activeBreakdown.totalPrice)} total).`,
+        simulation: activeBreakdown.atp,
+      });
+      onToast(`Converted ${quoteNo} → ${poNumber} and scheduled on Factory OS machines!`);
+      onConvertedToPo();
+    } catch (err: any) {
+      onError(err?.message || 'Failed to convert quote to PO');
+    } finally {
+      setConvertingPo(false);
+    }
+  }
+
+  function updateOp(id: string, patch: Partial<RfqOperationEstimate>) {
+    setOperations((prev) => prev.map((o) => (o.id === id ? { ...o, ...patch } : o)));
+  }
+
+  function addOperation() {
+    const nextNo = String((operations.length + 2) * 10);
+    setOperations((prev) => [
+      ...prev,
+      {
+        id: crypto.randomUUID(),
+        opNo: nextNo,
+        operationName: 'Secondary CNC Operation',
+        machineType: 'VMC / Drilling',
+        estSetupMins: 30,
+        estCycleMinsPerPc: 5,
+        toolingNote: '',
+        outsourced: false,
+      },
+    ]);
+  }
+
+  function addRisk() {
+    setDfmRisks((prev) => [
+      ...prev,
+      {
+        severity: 'medium',
+        feature: 'New DFM Check',
+        risk: 'Describe tolerance, tooling, or fixture risk.',
+        recommendation: 'Recommended machining or inspection control.',
+      },
+    ]);
+  }
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] text-[#1F242D]">
+      {/* Hidden File Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".pdf,image/png,image/jpeg,image/webp"
+        className="hidden"
+        onChange={(e) => {
+          void handleFileUpload(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
+
+      {/* Top Glass Header */}
+      <div className="shrink-0 border-b border-white/70 bg-white/55 px-4 py-3 backdrop-blur-xl md:px-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-[#C26D3A] to-[#D9824E] text-white shadow-md shadow-[#C26D3A]/20">
+              <ReceiptText className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="text-base font-bold tracking-tight text-[#1F242D]">
+                  RFQ Quote Agent · {companyName}
+                </h1>
+                <span className="rounded-full border border-[#C26D3A]/25 bg-[#C26D3A]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#A35629]">
+                  DFM + Live Shop-Floor Capacity
+                </span>
+                {factoryState && (
+                  <span className="rounded-full border border-emerald-200 bg-emerald-50/90 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                    {factoryState.machines.length} Machines Linked
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#6B7280]">
+                Upload a 2D drawing PDF/PNG for instant DFM risk review, CNC cycle-time costing, multi-qty price breaks &amp; capacity-verified ship dates.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={analyzing}
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#C26D3A] to-[#D9824E] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-105 disabled:opacity-50"
+            >
+              {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
+              Upload Drawing (PDF / PNG)
+            </button>
+
+            {drawingPreviewUrl && (
+              <button
+                type="button"
+                disabled={analyzing}
+                onClick={() => void runAnalysisOnImage(drawingPreviewUrl)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white disabled:opacity-50"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 text-[#C26D3A] ${analyzing ? 'animate-spin' : ''}`} />
+                Re-Analyze
+              </button>
+            )}
+
+            <button
+              type="button"
+              disabled={analyzing}
+              onClick={handleLoadSample}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 px-3 py-2 text-xs font-semibold text-[#374151] shadow-2xs transition hover:bg-white"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-[#C26D3A]" />
+              Load Sample RFQ
+            </button>
+
+            {hasQuote && (
+              <button
+                type="button"
+                onClick={handleClear}
+                className="inline-flex items-center gap-1 rounded-xl border border-white/90 bg-white/70 px-2.5 py-2 text-xs font-medium text-[#6B7280] hover:bg-white hover:text-rose-600"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Clear
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Scrollable Body */}
+      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+        {analyzing ? (
+          <div className={`${GLASS_CARD} mx-auto flex max-w-xl flex-col items-center justify-center p-12 text-center`}>
+            <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#C26D3A]/10 text-[#C26D3A]">
+              <Loader2 className="h-8 w-8 animate-spin" />
+            </div>
+            <h2 className="mt-4 text-base font-bold text-[#1F242D]">
+              Analyzing Drawing for DFM Risks &amp; Machining Cost…
+            </h2>
+            <p className="mt-1.5 max-w-md text-xs text-[#6B7280]">
+              Reading tolerances, GD&amp;T, threads, surface finish, and material specs to estimate CNC operations, hourly rates, and real ship dates.
+            </p>
+          </div>
+        ) : !hasQuote ? (
+          <div className="mx-auto max-w-3xl space-y-5 py-6">
+            <div
+              role="button"
+              tabIndex={0}
+              onClick={() => fileInputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') fileInputRef.current?.click();
+              }}
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => {
+                e.preventDefault();
+                void handleFileUpload(e.dataTransfer.files?.[0]);
+              }}
+              className={`${GLASS_CARD} flex cursor-pointer flex-col items-center justify-center border-2 border-dashed border-[#C26D3A]/35 p-12 text-center transition hover:border-[#C26D3A] hover:bg-white/90`}
+            >
+              <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-[#C26D3A]/15 to-[#D9824E]/20 text-[#C26D3A]">
+                <Upload className="h-7 w-7" />
+              </div>
+              <h2 className="mt-4 text-lg font-bold text-[#1F242D]">
+                Turn Customer RFQs into Ready Quotes in Minutes
+              </h2>
+              <p className="mt-1.5 max-w-lg text-xs leading-relaxed text-[#6B7280]">
+                Drop a 2D engineering drawing (PDF, PNG, or JPG) here. The Quote Agent reviews manufacturability risks, estimates CNC setup &amp; cycle times using your live Factory OS machines, calculates multi-quantity price breaks, and verifies the exact ship date.
+              </p>
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <span className="rounded-xl bg-gradient-to-r from-[#C26D3A] to-[#D9824E] px-4 py-2 text-xs font-semibold text-white shadow-sm">
+                  Select Drawing File
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleLoadSample();
+                  }}
+                  className="rounded-xl border border-[#E5DDD2] bg-white/90 px-4 py-2 text-xs font-semibold text-[#374151] hover:bg-white"
+                >
+                  Try Instant Sample RFQ
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {[
+                {
+                  icon: ShieldAlert,
+                  title: 'Instant DFM Review',
+                  desc: 'Flags tight ISO fits, deep holes, fine Ra, and fixture risks before you quote.',
+                },
+                {
+                  icon: Cpu,
+                  title: 'Live Machine Hourly Rates',
+                  desc: 'Auto-matches operations to your Factory OS machines, OEE & hourly rates.',
+                },
+                {
+                  icon: Calendar,
+                  title: 'Capacity-Verified Ship Date',
+                  desc: 'Checks live idle slots on your shop floor and converts won quotes to POs in 1 click.',
+                },
+              ].map((card) => (
+                <div key={card.title} className={`${GLASS_CARD} p-4`}>
+                  <card.icon className="h-5 w-5 text-[#C26D3A]" />
+                  <h3 className="mt-2 text-xs font-bold text-[#1F242D]">{card.title}</h3>
+                  <p className="mt-1 text-[11px] leading-relaxed text-[#6B7280]">{card.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* LEFT COLUMN: Drawing Preview + Part Metadata + DFM Risks */}
+            <div className="space-y-4 lg:col-span-4">
+              {drawingPreviewUrl && (
+                <div className={`${GLASS_CARD} overflow-hidden p-3`}>
+                  <div className="mb-2 flex items-center justify-between text-xs font-semibold text-[#374151]">
+                    <span className="inline-flex items-center gap-1.5 truncate">
+                      <FileText className="h-3.5 w-3.5 text-[#C26D3A]" />
+                      {drawingFileName || 'Uploaded Drawing'}
+                    </span>
+                    <span className="rounded-full bg-[#FAF7F2] px-2 py-0.5 text-[10px] text-[#6B7280]">
+                      Page 1
+                    </span>
+                  </div>
+                  <div className="overflow-hidden rounded-xl border border-[#E7DFD3] bg-white">
+                    <img
+                      src={drawingPreviewUrl}
+                      alt="Uploaded RFQ Drawing"
+                      className="max-h-52 w-full object-contain"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Part & RFQ Info */}
+              <div className={`${GLASS_CARD} p-4`}>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                    <Layers className="h-3.5 w-3.5 text-[#C26D3A]" />
+                    Part &amp; RFQ Metadata
+                  </h2>
+                  <span
+                    className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                      partInfo.complexity === 'High'
+                        ? 'bg-rose-100 text-rose-700'
+                        : partInfo.complexity === 'Low'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {partInfo.complexity} Complexity
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Quote No.</label>
+                    <input
+                      value={quoteNo}
+                      onChange={(e) => setQuoteNo(e.target.value)}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-[#1F242D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Part No.</label>
+                    <input
+                      value={partInfo.partNo}
+                      onChange={(e) => setPartInfo({ ...partInfo, partNo: e.target.value })}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-[#1F242D]"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Part Name</label>
+                    <input
+                      value={partInfo.partName}
+                      onChange={(e) => setPartInfo({ ...partInfo, partName: e.target.value })}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs text-[#1F242D]"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Customer Name</label>
+                    <input
+                      value={partInfo.customerName}
+                      placeholder="e.g. Wipro Infrastructure / Caterpillar"
+                      onChange={(e) => setPartInfo({ ...partInfo, customerName: e.target.value })}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs text-[#1F242D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Material</label>
+                    <input
+                      value={partInfo.material}
+                      onChange={(e) => setPartInfo({ ...partInfo, material: e.target.value })}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs text-[#1F242D]"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Raw Weight (kg)</label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      value={partInfo.weightKg}
+                      onChange={(e) =>
+                        setPartInfo({ ...partInfo, weightKg: Math.max(0, Number(e.target.value) || 0) })
+                      }
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-[#1F242D]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* DFM Risk Review */}
+              <div className={`${GLASS_CARD} p-4`}>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                    <ShieldAlert className="h-3.5 w-3.5 text-[#C26D3A]" />
+                    DFM &amp; Machining Risks ({dfmRisks.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={addRisk}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#E5DDD2] bg-white/90 px-2 py-1 text-[10px] font-semibold text-[#374151] hover:bg-white"
+                  >
+                    <Plus className="h-3 w-3" />
+                    Add
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {dfmRisks.map((risk, idx) => {
+                    const styles =
+                      risk.severity === 'high'
+                        ? 'border-rose-200/90 bg-rose-50/75 text-rose-900'
+                        : risk.severity === 'low'
+                          ? 'border-emerald-200/90 bg-emerald-50/75 text-emerald-900'
+                          : 'border-amber-200/90 bg-amber-50/75 text-amber-950';
+                    const badge =
+                      risk.severity === 'high'
+                        ? 'bg-rose-600 text-white'
+                        : risk.severity === 'low'
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-amber-500 text-white';
+                    return (
+                      <div key={idx} className={`rounded-2xl border p-3 ${styles}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-1.5">
+                            <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${badge}`}>
+                              {risk.severity}
+                            </span>
+                            <span className="text-xs font-bold">{risk.feature}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setDfmRisks((prev) => prev.filter((_, i) => i !== idx))}
+                            className="opacity-50 hover:opacity-100"
+                            title="Remove risk"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed opacity-90">{risk.risk}</p>
+                        {risk.recommendation && (
+                          <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium">
+                            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0" />
+                            <span>{risk.recommendation}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {dfmRisks.length === 0 && (
+                    <div className="rounded-xl border border-dashed border-[#E5DDD2] p-4 text-center text-xs text-[#6B7280]">
+                      No DFM risks flagged.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* CENTER COLUMN: Machining Operations + Costing Parameters */}
+            <div className="space-y-4 lg:col-span-4">
+              {/* Operations & Cycle Time Table */}
+              <div className={`${GLASS_CARD} p-4`}>
+                <div className="mb-3 flex items-center justify-between">
+                  <div>
+                    <h2 className="inline-flex items-center gap-1.5 text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                      <Wrench className="h-3.5 w-3.5 text-[#C26D3A]" />
+                      Machining Routing &amp; Rates ({operations.length})
+                    </h2>
+                    <p className="text-[10px] text-[#6B7280]">
+                      Auto-linked to live Factory OS machine hourly rates
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addOperation}
+                    className="inline-flex items-center gap-1 rounded-xl bg-[#C26D3A]/10 px-2.5 py-1 text-[11px] font-semibold text-[#A35629] hover:bg-[#C26D3A]/20"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    Add Op
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {operations.map((op) => {
+                    const { rate, machine } = getHourlyRate(op);
+                    return (
+                      <div
+                        key={op.id}
+                        className="rounded-2xl border border-[#ECE4D9] bg-white/85 p-3 shadow-2xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <input
+                            value={op.opNo}
+                            onChange={(e) => updateOp(op.id, { opNo: e.target.value })}
+                            className="w-12 rounded-lg border border-[#E5DDD2] bg-[#FAF7F2] px-2 py-1 text-center text-xs font-bold text-[#1F242D]"
+                            title="Op No"
+                          />
+                          <input
+                            value={op.operationName}
+                            onChange={(e) => updateOp(op.id, { operationName: e.target.value })}
+                            className="min-w-0 flex-1 rounded-lg border border-[#E5DDD2] bg-white px-2 py-1 text-xs font-semibold text-[#1F242D]"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setOperations((prev) => prev.filter((o) => o.id !== op.id))}
+                            className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="Remove operation"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+                          <div>
+                            <label className="text-[10px] font-medium text-[#6B7280]">Machine Type</label>
+                            <select
+                              value={op.machineType}
+                              onChange={(e) => updateOp(op.id, { machineType: e.target.value })}
+                              className="mt-0.5 w-full rounded-lg border border-[#E5DDD2] bg-white px-2 py-1 text-[11px] font-medium text-[#1F242D]"
+                            >
+                              {MACHINE_TYPES.map((mt) => (
+                                <option key={mt} value={mt}>
+                                  {mt}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-medium text-[#6B7280]">
+                              Rate ({sym}/hr){machine ? ` · ${machine.machine_code}` : ''}
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={rate}
+                              onChange={(e) =>
+                                setRateOverrides((prev) => ({
+                                  ...prev,
+                                  [op.id]: Math.max(0, Number(e.target.value) || 0),
+                                }))
+                              }
+                              className="mt-0.5 w-full rounded-lg border border-[#E5DDD2] bg-white px-2 py-1 text-[11px] font-semibold text-[#1F242D]"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-2 gap-2 text-[11px]">
+                          <div>
+                            <label className="text-[10px] font-medium text-[#6B7280]">Setup (mins)</label>
+                            <input
+                              type="number"
+                              min="0"
+                              value={op.estSetupMins}
+                              onChange={(e) =>
+                                updateOp(op.id, { estSetupMins: Math.max(0, Number(e.target.value) || 0) })
+                              }
+                              className="mt-0.5 w-full rounded-lg border border-[#E5DDD2] bg-white px-2 py-1 text-[11px] font-semibold"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-medium text-[#6B7280]">Cycle (min/pc)</label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              min="0"
+                              value={op.estCycleMinsPerPc}
+                              onChange={(e) =>
+                                updateOp(op.id, {
+                                  estCycleMinsPerPc: Math.max(0, Number(e.target.value) || 0),
+                                })
+                              }
+                              className="mt-0.5 w-full rounded-lg border border-[#E5DDD2] bg-white px-2 py-1 text-[11px] font-semibold"
+                            />
+                          </div>
+                        </div>
+
+                        {op.toolingNote && (
+                          <div className="mt-1.5 text-[10px] text-[#6B7280]">
+                            Tooling: <span className="font-medium text-[#374151]">{op.toolingNote}</span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Costing & Lead-Time Inputs */}
+              <div className={`${GLASS_CARD} p-4`}>
+                <div className="mb-3 flex items-center justify-between">
+                  <h2 className="text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                    Costing &amp; Lead-Time Inputs
+                  </h2>
+                  <div className="inline-flex rounded-xl border border-[#E5DDD2] bg-[#FAF7F2] p-0.5 text-[11px] font-semibold">
+                    {(['INR', 'USD'] as const).map((cur) => (
+                      <button
+                        key={cur}
+                        type="button"
+                        onClick={() => {
+                          if (cur === currency) return;
+                          const factor = cur === 'USD' ? 1 / 84 : 84;
+                          setCurrency(cur);
+                          setMaterialRatePerKg(+(materialRatePerKg * factor).toFixed(2));
+                          setOutsourceCostPerPc(+(outsourceCostPerPc * factor).toFixed(2));
+                          setToolingCostPerPc(+(toolingCostPerPc * factor).toFixed(2));
+                          setPackagingPerPc(+(packagingPerPc * factor).toFixed(2));
+                          setRateOverrides({});
+                        }}
+                        className={`rounded-lg px-2.5 py-0.5 transition ${
+                          currency === cur ? 'bg-white text-[#C26D3A] shadow-2xs' : 'text-[#6B7280]'
+                        }`}
+                      >
+                        {cur === 'INR' ? '₹ INR' : '$ USD'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">
+                      Material Rate ({sym}/kg)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={materialRatePerKg}
+                      onChange={(e) => setMaterialRatePerKg(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Scrap Allowance (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="50"
+                      value={scrapAllowancePct}
+                      onChange={(e) => setScrapAllowancePct(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">
+                      Outsource / HT ({sym}/pc)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={outsourceCostPerPc}
+                      onChange={(e) => setOutsourceCostPerPc(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">
+                      Tooling &amp; Consumables ({sym}/pc)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={toolingCostPerPc}
+                      onChange={(e) => setToolingCostPerPc(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">
+                      Packing &amp; QA ({sym}/pc)
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={packagingPerPc}
+                      onChange={(e) => setPackagingPerPc(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Target Margin (%)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      value={marginPct}
+                      onChange={(e) => setMarginPct(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-emerald-700"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Material Lead (days)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={materialLeadDays}
+                      onChange={(e) => setMaterialLeadDays(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Outsource / HT (days)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={outsourceDays}
+                      onChange={(e) => setOutsourceDays(Math.max(0, Number(e.target.value) || 0))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* RIGHT COLUMN: Live Quote Summary, Price Breaks, ATP Ship Date & Actions */}
+            <div className="space-y-4 lg:col-span-4">
+              {activeBreakdown && (
+                <>
+                  {/* Hero Quote Card */}
+                  <div className={`${GLASS_CARD} relative overflow-hidden p-5`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <div>
+                        <span className="text-[10px] font-bold tracking-wider text-[#C26D3A] uppercase">
+                          Customer-Ready Quote
+                        </span>
+                        <div className="mt-1 flex items-baseline gap-2">
+                          <span className="text-3xl font-extrabold tracking-tight text-[#1F242D]">
+                            {fmtMoney(activeBreakdown.unitPrice)}
+                          </span>
+                          <span className="text-xs font-medium text-[#6B7280]">/ piece</span>
+                        </div>
+                        <div className="mt-1 text-xs font-semibold text-[#374151]">
+                          Total ({activeBreakdown.qty} pcs):{' '}
+                          <span className="text-[#C26D3A]">{fmtMoney(activeBreakdown.totalPrice)}</span>
+                        </div>
+                      </div>
+
+                      <div className="w-24">
+                        <label className="text-[10px] font-semibold text-[#6B7280]">RFQ Qty</label>
+                        <input
+                          type="number"
+                          min="1"
+                          value={rfqQty}
+                          onChange={(e) => setRfqQty(Math.max(1, Number(e.target.value) || 1))}
+                          className="mt-0.5 w-full rounded-xl border border-[#C26D3A]/35 bg-white px-2.5 py-1.5 text-center text-sm font-bold text-[#1F242D]"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Live Capacity-Verified Delivery */}
+                    <div className="mt-4 rounded-2xl border border-emerald-200/80 bg-emerald-50/75 p-3">
+                      <div className="flex items-center justify-between">
+                        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-emerald-800">
+                          <Calendar className="h-3.5 w-3.5" />
+                          Capacity-Verified Ship Date
+                        </span>
+                        <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                          {fmtDate(activeBreakdown.atp?.estimatedShipDate)}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-3 text-[11px] text-emerald-900/80">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="h-3 w-3" />
+                          {activeBreakdown.atp?.totalMachiningHours ?? 0}h machining
+                        </span>
+                        {activeBreakdown.atp && activeBreakdown.atp.daysSavedByAi > 0 && (
+                          <span className="font-semibold text-emerald-700">
+                            Dynamic routing saves {activeBreakdown.atp.daysSavedByAi}d
+                          </span>
+                        )}
+                        {loadingFactory && <span>Syncing machines…</span>}
+                      </div>
+                    </div>
+
+                    {/* Primary CTAs */}
+                    <div className="mt-4 grid grid-cols-1 gap-2">
+                      <button
+                        type="button"
+                        onClick={handleDownloadQuotePdf}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-[#E5DDD2] bg-white px-4 py-2.5 text-xs font-bold text-[#1F242D] shadow-2xs transition hover:bg-[#FAF7F2]"
+                      >
+                        <Download className="h-4 w-4 text-[#C26D3A]" />
+                        Download Customer Quote (.pdf)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={convertingPo}
+                        onClick={() => void handleConvertToPo()}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#2E9E5B] to-[#34C759] px-4 py-2.5 text-xs font-bold text-white shadow-sm transition hover:brightness-105 disabled:opacity-50"
+                      >
+                        {convertingPo ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <ArrowRight className="h-4 w-4" />
+                        )}
+                        Convert Quote → Confirmed PO (Factory OS)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Per-Piece Cost Waterfall */}
+                  <div className={`${GLASS_CARD} p-4`}>
+                    <h3 className="mb-3 text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                      Per-Piece Cost Waterfall ({activeBreakdown.qty} pcs)
+                    </h3>
+                    <div className="space-y-2.5 text-xs">
+                      {[
+                        {
+                          label: 'Raw Material + Scrap',
+                          value: activeBreakdown.materialPerPc,
+                          color: 'bg-[#C26D3A]',
+                        },
+                        {
+                          label: 'CNC Machining Cycle',
+                          value: activeBreakdown.machiningPerPc,
+                          color: 'bg-sky-500',
+                        },
+                        {
+                          label: 'Setup Amortized',
+                          value: activeBreakdown.setupPerPc,
+                          color: 'bg-indigo-500',
+                        },
+                        {
+                          label: 'Outsource + Tooling + Packing',
+                          value: activeBreakdown.extrasPerPc,
+                          color: 'bg-amber-500',
+                        },
+                        {
+                          label: `Profit Margin (${marginPct}%)`,
+                          value: activeBreakdown.marginPerPc,
+                          color: 'bg-emerald-500',
+                        },
+                      ].map((row) => {
+                        const pct =
+                          activeBreakdown.unitPrice > 0
+                            ? Math.min(100, Math.round((row.value / activeBreakdown.unitPrice) * 100))
+                            : 0;
+                        return (
+                          <div key={row.label}>
+                            <div className="flex items-center justify-between text-[11px]">
+                              <span className="text-[#4B5563]">{row.label}</span>
+                              <span className="font-bold text-[#1F242D]">
+                                {fmtMoney(row.value)}{' '}
+                                <span className="font-normal text-[#9CA3AF]">({pct}%)</span>
+                              </span>
+                            </div>
+                            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#EFE7DA]">
+                              <div className={`h-full rounded-full ${row.color}`} style={{ width: `${pct}%` }} />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Multi-Quantity Price Breaks */}
+                  <div className={`${GLASS_CARD} p-4`}>
+                    <div className="mb-2.5 flex items-center justify-between">
+                      <h3 className="text-xs font-bold tracking-wide text-[#1F242D] uppercase">
+                        Multi-Qty Price Breaks
+                      </h3>
+                      <span className="text-[10px] text-[#6B7280]">Click to select qty</span>
+                    </div>
+                    <div className="space-y-2">
+                      {breakQuotes.map((bq) => {
+                        const isSelected = bq.qty === rfqQty;
+                        return (
+                          <button
+                            key={bq.qty}
+                            type="button"
+                            onClick={() => setRfqQty(bq.qty)}
+                            className={`flex w-full items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left transition ${
+                              isSelected
+                                ? 'border-[#C26D3A] bg-[#C26D3A]/10 shadow-2xs'
+                                : 'border-[#ECE4D9] bg-white/80 hover:bg-white'
+                            }`}
+                          >
+                            <div>
+                              <div className="text-xs font-bold text-[#1F242D]">{bq.qty} pcs</div>
+                              <div className="text-[10px] text-[#6B7280]">
+                                Ship: {fmtDate(bq.atp?.estimatedShipDate)} · {bq.atp?.totalMachiningHours ?? 0}h
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="text-xs font-extrabold text-[#C26D3A]">
+                                {fmtMoney(bq.unitPrice)} /pc
+                              </div>
+                              <div className="text-[10px] font-medium text-[#4B5563]">
+                                Total {fmtMoney(bq.totalPrice)}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {factoryState && factoryState.machines.length === 0 && (
+                      <div className="mt-3 flex items-center gap-1.5 rounded-xl bg-amber-50 p-2.5 text-[11px] text-amber-800">
+                        <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                        Add machines in Factory OS to calculate live shop-floor ship dates.
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

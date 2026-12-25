@@ -39,6 +39,7 @@ import {
   Zap,
   FlaskConical,
   Factory,
+  ReceiptText,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import type {
@@ -115,6 +116,7 @@ import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { AutoPipelinePanel, type AutoPipelineSummary } from './components/AutoPipelinePanel';
 import { AutoPfdLabPanel } from './components/AutoPfdLabPanel';
 import { FactoryOsPanel } from './components/FactoryOsPanel';
+import { RfqQuotePanel } from './components/RfqQuotePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
 import {
   deletePersistedDrawing,
@@ -250,7 +252,7 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
+  const [activeTab, setActiveTab] = useState<'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
   const { user: clerkUser } = useUser();
   const userEmail = clerkUser?.primaryEmailAddress?.emailAddress || '';
   const isAdmin = isAdminEmail(userEmail);
@@ -1872,7 +1874,7 @@ export default function App() {
   const numberedBalloonCount = balloons.filter((b) => !b.isVisual).length;
 
   const sidebarItems: Array<{
-    id: 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+    id: 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
     stepNum?: string;
     label: string;
     shortLabel: string;
@@ -1880,6 +1882,14 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
     accent?: 'blue' | 'emerald' | 'slate';
   }> = [
+    {
+      id: 'rfq_quote',
+      label: 'RFQ Quote Agent',
+      shortLabel: 'RFQ Quote',
+      badge: 'QUOTE',
+      icon: ReceiptText,
+      accent: 'emerald',
+    },
     {
       id: 'factory_os',
       label: 'Factory OS (PO & Machines)',
@@ -2550,6 +2560,22 @@ export default function App() {
         )}
 
         {/* Main Workspace */}
+      {activeTab === 'rfq_quote' && (
+        <main className="min-h-0 flex-1 overflow-hidden">
+          <RfqQuotePanel
+            companyKey={companyKey}
+            companyName={
+              plantSettings?.supplier_name ||
+              (isWmProfile ? 'WM Industries' : companyKey.replace(/^user:/, ''))
+            }
+            plantSettings={plantSettings}
+            onConvertedToPo={() => setActiveTab('factory_os')}
+            onToast={showToast}
+            onError={(msg) => setErrorMsg(msg)}
+          />
+        </main>
+      )}
+
       {activeTab === 'factory_os' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <FactoryOsPanel
@@ -2876,7 +2902,7 @@ export default function App() {
               aria-expanded={mobileMoreOpen}
               aria-label="More navigation steps and account"
               className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
-                mobileMoreOpen || activeTab === 'factory_os' || activeTab === 'auto_ppap' || activeTab === 'pfd_lab' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
+                mobileMoreOpen || activeTab === 'rfq_quote' || activeTab === 'factory_os' || activeTab === 'auto_ppap' || activeTab === 'pfd_lab' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
                   ? 'bg-white text-blue-600 shadow-xs'
                   : 'text-slate-400 hover:bg-white/10 hover:text-white'
               }`}
@@ -2912,6 +2938,27 @@ export default function App() {
             </div>
 
             <div className="space-y-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('rfq_quote');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'rfq_quote'
+                    ? 'bg-orange-50 text-orange-800'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <ReceiptText className="h-4 w-4" />
+                  RFQ Quote Agent (DFM &amp; Costing)
+                </span>
+                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                  QUOTE
+                </span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
