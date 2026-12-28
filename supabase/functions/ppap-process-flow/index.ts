@@ -172,6 +172,51 @@ function buildAnalyzeRfqPrompt(shopContext?: any, pageCount = 1) {
   }${shopSection}`;
 }
 
+function buildTimetableCopilotPrompt(userQuery: string, scheduleContext: any) {
+  return `You are a fast, exact CNC Production Planning & Scheduling Co-Pilot for a precision machine shop.
+You analyze the LIVE shop-floor timetable (machines, purchase orders, work orders, scheduled slots, and OEE/PM dates) and recommend a SINGLE concrete, deterministic schedule action that our math solver will execute immediately.
+
+USER QUESTION / SCENARIO:
+"${userQuery || 'Analyze current bottlenecks and recommend the best schedule optimization.'}"
+
+LIVE TIMETABLE SNAPSHOT:
+${JSON.stringify(scheduleContext || {}, null, 2)}
+
+Return ONLY valid JSON (no markdown fences, no commentary):
+{
+  "summary": "2-3 crisp sentences directly answering the user's question with exact machine codes, PO numbers, and hours/days impact.",
+  "bottlenecks": [
+    "Short bullet naming a real bottleneck machine or at-risk PO from the snapshot"
+  ],
+  "recommendedAction": {
+    "type": "balance_all",
+    "machineCode": "HMC-01",
+    "targetMachineCode": "CNC-02",
+    "poNumber": "PO-4821",
+    "slotId": "",
+    "hours": 4,
+    "reason": "Short reason for this schedule change"
+  },
+  "alternatives": [
+    {
+      "label": "Short alternative label (e.g. Add +4h/d overtime on HMC-01)",
+      "type": "overtime",
+      "machineCode": "HMC-01",
+      "hours": 4,
+      "reason": "Alternative strategy description"
+    }
+  ]
+}
+
+ACTION TYPE RULES (choose the exact type that matches the user's request):
+- "breakdown_ripple": when the user mentions a machine breakdown, maintenance delay, or downtime for N hours. Set "machineCode" (exact code from snapshot) and "hours" (delay hours).
+- "rush_po": when the user wants a specific PO finished earlier / rushed. Set "poNumber" (exact PO number from snapshot) and "hours" (extra overtime hrs/day, e.g. 4).
+- "reroute_slot": when moving a specific queued job from a busy machine to an idle capable machine. Set "slotId" (if known), "machineCode", and "targetMachineCode".
+- "overtime": when adding overtime hours/day to a bottleneck machine or plant-wide. Set "machineCode" (optional) and "hours" (2..8).
+- "balance_all": when asking to rebalance the whole shop floor, eliminate idle waste, or optimize overall makespan.
+Always reference ONLY real machine codes and PO numbers present in the snapshot.`;
+}
+
 function buildMapBalloonsPrompt(partName: string, steps: any[], balloons: any[], hasImage: boolean) {
   return `You are a senior CNC manufacturing & QA engineer at WM Industries performing precision BALLOON-TO-OPERATION MAPPING for PPAP Control Plan & PFMEA generation.
 ${hasImage ? "LOOK CAREFULLY AT THE ATTACHED BALLOONED ENGINEERING DRAWING IMAGE! Locate EVERY red numbered balloon (#1, #2, ...) and trace its leader line to see the exact geometric feature on the part (counterbore depth vs cross-bore center-to-flat, one-side face C.D. vs cross-bore/tapping C.D., stem OD chamfer vs bore chamfer vs port chamfer, machined flat vs unmachined raw forging profile)." : ""}
@@ -309,8 +354,8 @@ Deno.serve(async (req: Request) => {
     }
 
     const body = await req.json();
-    const { action = "start", mode = "extract_pfd", imageDataUrl, imageDataUrls, shopContext, pfdText, steps, balloons, partName, predictionId } = body;
-    const model = safeModel(body.model);
+    const { action = "start", mode = "extract_pfd", imageDataUrl, imageDataUrls, shopContext, userQuery, scheduleContext, pfdText, steps, balloons, partName, predictionId } = body;
+    const model = mode === "plan_timetable_copilot" ? "openai/gpt-4.1" : safeModel(body.model);
 
     if (action === "poll") {
       const pollRes = await fetch(`https://api.replicate.com/v1/predictions/${predictionId}`, {
@@ -355,6 +400,9 @@ Deno.serve(async (req: Request) => {
             ? [imageDataUrl]
             : [];
       prompt = buildAnalyzeRfqPrompt(shopContext, imgs.length);
+    } else if (mode === "plan_timetable_copilot") {
+      imgs = [];
+      prompt = buildTimetableCopilotPrompt(userQuery || "", scheduleContext || {});
     }
 
     const prediction = await startPrediction(token, prompt, imgs, model);

@@ -16,10 +16,19 @@ import {
   ArrowRight,
   ShieldCheck,
   AlertTriangle,
+  Send,
+  Loader2,
+  Zap,
 } from 'lucide-react';
 import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
 import {
+  planTimetableCopilotAI,
+  type TimetableCopilotAction,
+  type TimetableCopilotResult,
+} from '../lib/supabase';
+import {
   addMfgMachine,
+  applyWhatIfTimetable,
   confirmPurchaseOrderAndSchedule,
   deleteMfgMachine,
   fetchFactoryOsState,
@@ -27,10 +36,12 @@ import {
   rerouteScheduleSlot,
   seedStarterMachines,
   simulateOrderAtp,
+  simulateWhatIfTimetable,
   updateScheduleSlotStatus,
   type FactoryOsState,
   type MfgPurchaseOrder,
   type PlannedOperationInput,
+  type WhatIfImpactResult,
 } from '../lib/factoryOsApi';
 
 interface Props {
@@ -85,6 +96,13 @@ export const FactoryOsPanel: React.FC<Props> = ({
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [skipSundays, setSkipSundays] = useState(true);
+
+  // Timetable Planning Co-Pilot & What-If Ripple state
+  const [copilotQuery, setCopilotQuery] = useState('');
+  const [copilotBusy, setCopilotBusy] = useState(false);
+  const [copilotResult, setCopilotResult] = useState<TimetableCopilotResult | null>(null);
+  const [whatIfImpact, setWhatIfImpact] = useState<WhatIfImpactResult | null>(null);
 
   // PO + ATP Simulator form state
   const [poNumber, setPoNumber] = useState(`PO-${new Date().getFullYear().toString().slice(-2)}${Math.floor(1000 + Math.random() * 9000)}`);
@@ -212,8 +230,9 @@ export const FactoryOsPanel: React.FC<Props> = ({
         existingSlots: state.scheduleSlots,
         benchmarks: state.benchmarks,
         useAiFastestRouting,
+        calendar: { skipSundays, pmBlockHours: 4 },
       }),
-    [quantity, materialLeadDays, outsourceDays, plannedOps, state.machines, state.scheduleSlots, state.benchmarks, useAiFastestRouting]
+    [quantity, materialLeadDays, outsourceDays, plannedOps, state.machines, state.scheduleSlots, state.benchmarks, useAiFastestRouting, skipSundays]
   );
 
   // 6-day Gantt window starting today
@@ -322,6 +341,87 @@ export const FactoryOsPanel: React.FC<Props> = ({
       await refresh();
     } catch (err: any) {
       onError(err?.message || 'Failed to reroute job');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function runLocalWhatIf(action: TimetableCopilotAction) {
+    const impact = simulateWhatIfTimetable(state, action, { skipSundays, pmBlockHours: 4 });
+    setWhatIfImpact(impact);
+    if (impact.changes.length === 0) {
+      onToast('Schedule is already optimal for this scenario — no slot moves needed.');
+    }
+  }
+
+  async function handleAskCopilot(customPrompt?: string) {
+    const q = (customPrompt ?? copilotQuery).trim();
+    if (!q) return;
+    if (customPrompt) setCopilotQuery(customPrompt);
+    setCopilotBusy(true);
+    try {
+      const scheduleContext = {
+        today: new Date().toISOString().slice(0, 10),
+        skipSundays,
+        machines: state.machines.map((m) => ({
+          code: m.machine_code,
+          name: m.machine_name,
+          type: m.machine_type,
+          shiftHoursPerDay: m.shift_hours_per_day,
+          oeePct: m.efficiency_pct,
+          status: m.status,
+          nextPmDate: m.next_pm_date || null,
+        })),
+        purchaseOrders: state.purchaseOrders.slice(0, 12).map((p) => ({
+          poNumber: p.po_number,
+          customer: p.customer_name,
+          partNo: p.part_no,
+          qty: p.quantity,
+          priority: p.priority,
+          promisedShipDate: p.promised_ship_date,
+          status: p.status,
+        })),
+        activeSlots: state.scheduleSlots
+          .filter((s) => s.status !== 'completed')
+          .map((s) => {
+            const m = state.machines.find((x) => x.id === s.machine_id);
+            const wo = state.workOrders.find((x) => x.id === s.work_order_id);
+            const po = wo ? state.purchaseOrders.find((x) => x.id === wo.po_id) : undefined;
+            return {
+              slotId: s.id,
+              machineCode: m?.machine_code || 'Unassigned',
+              poNumber: po?.po_number || wo?.wo_number || '',
+              partNo: wo?.part_no || '',
+              opNo: s.op_no,
+              operationName: s.operation_name,
+              plannedStart: s.planned_start,
+              plannedEnd: s.planned_end,
+              status: s.status,
+            };
+          }),
+      };
+
+      const res = await planTimetableCopilotAI(q, scheduleContext);
+      setCopilotResult(res);
+      runLocalWhatIf(res.recommendedAction);
+    } catch (err: any) {
+      onError(err?.message || 'Timetable Co-Pilot failed');
+    } finally {
+      setCopilotBusy(false);
+    }
+  }
+
+  async function handleApplyWhatIf() {
+    if (!whatIfImpact || whatIfImpact.changes.length === 0) return;
+    setSaving(true);
+    try {
+      await applyWhatIfTimetable(whatIfImpact);
+      onToast(`Applied "${whatIfImpact.actionLabel}" (${whatIfImpact.changes.length} slot(s) updated)!`);
+      setWhatIfImpact(null);
+      setCopilotResult(null);
+      await refresh();
+    } catch (err: any) {
+      onError(err?.message || 'Failed to apply schedule changes');
     } finally {
       setSaving(false);
     }
@@ -523,14 +623,25 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       Terracotta bars = scheduled POs · Glowing emerald = open idle capacity ready for new orders
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setSubTab('po_atp')}
-                    className="inline-flex items-center gap-1.5 rounded-full bg-[#C26D3A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B]"
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    New Customer PO
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white/80 px-3 py-1 text-[11px] font-semibold text-[#57534E]">
+                      <input
+                        type="checkbox"
+                        checked={skipSundays}
+                        onChange={(e) => setSkipSundays(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-[#C26D3A]"
+                      />
+                      Skip Sundays &amp; PM
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setSubTab('po_atp')}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-[#C26D3A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B]"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      New Customer PO
+                    </button>
+                  </div>
                 </div>
 
                 <div className="overflow-x-auto">
@@ -562,19 +673,64 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         return (
                           <div key={m.id} className="grid grid-cols-7 items-center gap-2">
                             <div className="pr-2">
-                              <div className="text-xs font-bold text-[#1C1917]">{m.machine_code}</div>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold text-[#1C1917]">{m.machine_code}</span>
+                                {mSlots.length > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      runLocalWhatIf({
+                                        type: 'breakdown_ripple',
+                                        machineCode: m.machine_code,
+                                        hours: 4,
+                                        reason: `${m.machine_code} +4h breakdown simulation`,
+                                      })
+                                    }
+                                    title={`Simulate +4h breakdown ripple on ${m.machine_code}`}
+                                    className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-700 hover:bg-rose-100"
+                                  >
+                                    +4h?
+                                  </button>
+                                )}
+                              </div>
                               <div className="truncate text-[10px] text-[#78716C]">
                                 {m.machine_type} · {m.shift_hours_per_day}h/d
                               </div>
                             </div>
 
                             <div className="relative col-span-6 h-12 overflow-hidden rounded-xl border border-stone-200/70 bg-[#FAF7F2]/90">
-                              {/* Vertical day dividers */}
+                              {/* Vertical day dividers + Sunday tint */}
                               <div className="pointer-events-none absolute inset-0 grid grid-cols-6">
-                                {ganttDays.map((d) => (
-                                  <div key={d.toISOString()} className="border-r border-stone-200/50 last:border-none" />
-                                ))}
+                                {ganttDays.map((d) => {
+                                  const isSun = skipSundays && d.getDay() === 0;
+                                  return (
+                                    <div
+                                      key={d.toISOString()}
+                                      className={`border-r border-stone-200/50 last:border-none ${
+                                        isSun ? 'bg-stone-200/35' : ''
+                                      }`}
+                                    />
+                                  );
+                                })}
                               </div>
+
+                              {/* Planned PM Maintenance Blackout Block (if next_pm_date falls in 6-day window) */}
+                              {m.next_pm_date && (() => {
+                                const pmMs = new Date(`${m.next_pm_date.slice(0, 10)}T08:00:00`).getTime();
+                                if (pmMs >= day0Ms && pmMs < day0Ms + windowMs) {
+                                  const pmLeft = ((pmMs - day0Ms) / windowMs) * 100;
+                                  return (
+                                    <div
+                                      style={{ left: `${pmLeft}%`, width: '5.5%' }}
+                                      className="pointer-events-none absolute top-1.5 bottom-1.5 z-10 flex items-center justify-center rounded-md border border-stone-400/70 bg-stone-300/80 text-[9px] font-bold text-stone-700"
+                                      title={`Scheduled Preventive Maintenance (4h) on ${m.next_pm_date.slice(0, 10)}`}
+                                    >
+                                      PM
+                                    </div>
+                                  );
+                                }
+                                return null;
+                              })()}
 
                               {mSlots.length === 0 ? (
                                 <button
@@ -629,7 +785,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 </div>
               </div>
 
-              {/* Right Column: AI Capacity Insight + Worker Benchmarks */}
+              {/* Right Column: Timetable Planning Co-Pilot + Worker Benchmarks */}
               <div className="space-y-4 lg:col-span-3">
                 <div className={`${GLASS_CARD} p-4 space-y-3`}>
                   <div className="flex items-center gap-2">
@@ -637,12 +793,131 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       <Cpu className="h-4 w-4" />
                     </div>
                     <div>
-                      <h3 className="text-xs font-bold text-[#1C1917]">AI Capacity Insight</h3>
-                      <p className="text-[11px] text-[#78716C]">Live bottleneck detector</p>
+                      <h3 className="text-xs font-bold text-[#1C1917]">Timetable Planning Co-Pilot</h3>
+                      <p className="text-[11px] text-[#78716C]">What-if planner + exact math solver</p>
                     </div>
                   </div>
 
-                  {aiRerouteSuggestion ? (
+                  {/* Natural-Language What-If Input */}
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      void handleAskCopilot();
+                    }}
+                    className="flex items-center gap-1.5"
+                  >
+                    <input
+                      value={copilotQuery}
+                      onChange={(e) => setCopilotQuery(e.target.value)}
+                      placeholder="e.g. HMC-01 down 6h — recover"
+                      className="min-w-0 flex-1 rounded-xl border border-stone-200 bg-white/90 px-2.5 py-1.5 text-[11px] text-[#1C1917] focus:border-[#C26D3A] focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={copilotBusy || !copilotQuery.trim()}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-[#C26D3A] text-white shadow-xs hover:bg-[#A85A2B] disabled:opacity-50"
+                      title="Ask Co-Pilot"
+                    >
+                      {copilotBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+                    </button>
+                  </form>
+
+                  {/* Quick Scenario Chips */}
+                  <div className="flex flex-wrap gap-1">
+                    {[
+                      { label: 'Rebalance fleet', q: 'Rebalance all machines to minimize idle waste and pull shipments forward' },
+                      { label: 'HMC-01 down 6h', q: 'HMC-01 broke down for 6 hours — which ship dates are affected and how do we recover?' },
+                      { label: '+4h/d Overtime', q: 'Add +4h/day overtime on our bottleneck machine to speed up deliveries' },
+                    ].map((chip) => (
+                      <button
+                        key={chip.label}
+                        type="button"
+                        disabled={copilotBusy}
+                        onClick={() => void handleAskCopilot(chip.q)}
+                        className="rounded-full border border-stone-200/90 bg-white/80 px-2 py-0.5 text-[10px] font-semibold text-[#57534E] hover:border-[#C26D3A]/40 hover:bg-white hover:text-[#C26D3A]"
+                      >
+                        <Zap className="mr-0.5 inline h-2.5 w-2.5 text-[#C26D3A]" />
+                        {chip.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Co-Pilot Response + Deterministic Impact Preview */}
+                  {copilotResult && (
+                    <div className="space-y-2 rounded-xl border border-[#C26D3A]/25 bg-[#FAF7F2]/95 p-3 text-[11px]">
+                      <p className="leading-relaxed text-[#1C1917]">{copilotResult.summary}</p>
+                      {copilotResult.bottlenecks.length > 0 && (
+                        <ul className="space-y-0.5 text-[10px] text-amber-900">
+                          {copilotResult.bottlenecks.slice(0, 3).map((b, i) => (
+                            <li key={i}>• {b}</li>
+                          ))}
+                        </ul>
+                      )}
+                      {copilotResult.alternatives.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {copilotResult.alternatives.slice(0, 2).map((alt, i) => (
+                            <button
+                              key={i}
+                              type="button"
+                              onClick={() => runLocalWhatIf(alt)}
+                              className="rounded-lg border border-stone-200 bg-white px-2 py-0.5 text-[10px] font-semibold text-[#57534E] hover:border-[#C26D3A]"
+                            >
+                              Try: {alt.label || alt.type}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {whatIfImpact && whatIfImpact.changes.length > 0 ? (
+                    <div className="space-y-2 rounded-xl border border-emerald-300/80 bg-emerald-50/80 p-3 text-[11px]">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-bold text-emerald-950">{whatIfImpact.actionLabel}</span>
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                            whatIfImpact.netHoursSaved >= 0
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-rose-600 text-white'
+                          }`}
+                        >
+                          {whatIfImpact.netHoursSaved >= 0
+                            ? `Saves ${whatIfImpact.netHoursSaved}h`
+                            : `+${Math.abs(whatIfImpact.netHoursSaved)}h delay`}
+                        </span>
+                      </div>
+
+                      <div className="max-h-28 space-y-1 overflow-y-auto text-[10px] text-emerald-950/85">
+                        {whatIfImpact.changes.map((c) => (
+                          <div key={c.slotId} className="rounded-lg bg-white/80 px-2 py-1">
+                            <span className="font-bold">{c.poNumber} Op {c.opNo}</span>:{' '}
+                            {c.oldMachineCode !== c.newMachineCode
+                              ? `${c.oldMachineCode} → ${c.newMachineCode}`
+                              : c.newMachineCode}{' '}
+                            ({c.deltaHours <= 0 ? `${c.deltaHours}h` : `+${c.deltaHours}h`})
+                          </div>
+                        ))}
+                      </div>
+
+                      <div className="flex gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() => void handleApplyWhatIf()}
+                          className="flex-1 rounded-full bg-emerald-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-50"
+                        >
+                          Apply Schedule ({whatIfImpact.changes.length})
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWhatIfImpact(null)}
+                          className="rounded-full border border-stone-200 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-[#57534E] hover:bg-stone-50"
+                        >
+                          Discard
+                        </button>
+                      </div>
+                    </div>
+                  ) : aiRerouteSuggestion ? (
                     <div className="space-y-2.5 rounded-xl border border-amber-200/80 bg-amber-50/70 p-3 text-xs">
                       <div className="font-semibold text-amber-950">
                         Pull shipment forward by ~{aiRerouteSuggestion.hoursSaved} hrs
@@ -658,7 +933,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         onClick={() => void handleApplyReroute()}
                         className="w-full rounded-full bg-[#C26D3A] px-3 py-2 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B] disabled:opacity-50"
                       >
-                        Apply AI Reroute
+                        Apply Instant Reroute
                       </button>
                     </div>
                   ) : (

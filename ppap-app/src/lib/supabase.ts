@@ -678,6 +678,81 @@ export async function analyzeRfqFromDrawingAI(
   }
 }
 
+export interface TimetableCopilotAction {
+  type: 'breakdown_ripple' | 'reroute_slot' | 'overtime' | 'rush_po' | 'balance_all';
+  label?: string;
+  machineCode?: string;
+  targetMachineCode?: string;
+  poNumber?: string;
+  slotId?: string;
+  hours?: number;
+  reason?: string;
+}
+
+export interface TimetableCopilotResult {
+  summary: string;
+  bottlenecks: string[];
+  recommendedAction: TimetableCopilotAction;
+  alternatives: TimetableCopilotAction[];
+}
+
+export async function planTimetableCopilotAI(
+  userQuery: string,
+  scheduleContext: Record<string, any>
+): Promise<TimetableCopilotResult> {
+  const startedAt = Date.now();
+  try {
+    const data = await callProcessFlowEdge({
+      mode: 'plan_timetable_copilot',
+      userQuery,
+      scheduleContext,
+    });
+    const validTypes = new Set(['breakdown_ripple', 'reroute_slot', 'overtime', 'rush_po', 'balance_all']);
+    const normAction = (raw: any): TimetableCopilotAction => ({
+      type: validTypes.has(raw?.type) ? raw.type : 'balance_all',
+      label: raw?.label ? String(raw.label) : undefined,
+      machineCode: raw?.machineCode ? String(raw.machineCode) : undefined,
+      targetMachineCode: raw?.targetMachineCode ? String(raw.targetMachineCode) : undefined,
+      poNumber: raw?.poNumber ? String(raw.poNumber) : undefined,
+      slotId: raw?.slotId ? String(raw.slotId) : undefined,
+      hours: raw?.hours != null ? Number(raw.hours) : undefined,
+      reason: raw?.reason ? String(raw.reason) : undefined,
+    });
+
+    const result: TimetableCopilotResult = {
+      summary: String(data?.summary || 'Analyzed live machine capacity and prepared a recommended schedule update.'),
+      bottlenecks: Array.isArray(data?.bottlenecks) ? data.bottlenecks.map(String) : [],
+      recommendedAction: normAction(data?.recommendedAction),
+      alternatives: Array.isArray(data?.alternatives) ? data.alternatives.map(normAction) : [],
+    };
+
+    logAiCall({
+      featureName: 'Factory OS Timetable Co-Pilot',
+      aiModel: 'openai/gpt-4.1',
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'plan_timetable_copilot', query: userQuery.slice(0, 140) },
+      responseSummary: {
+        actionType: result.recommendedAction.type,
+        bottlenecksCount: result.bottlenecks.length,
+      },
+      status: 'succeeded',
+      durationMs: Date.now() - startedAt,
+    });
+    return result;
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'Factory OS Timetable Co-Pilot',
+      aiModel: 'openai/gpt-4.1',
+      endpoint: 'ppap-process-flow',
+      requestSummary: { mode: 'plan_timetable_copilot', query: userQuery.slice(0, 140) },
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
+}
+
 export interface BalloonOpMappingResult {
   balloonNo: string;
   operationNo: string;
