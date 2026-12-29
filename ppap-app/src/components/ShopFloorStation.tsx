@@ -29,6 +29,7 @@ interface ShopFloorStationProps {
   companyKey: string;
   companyName: string;
   currentUserName?: string;
+  lockedWorkerMode?: boolean;
   state: FactoryOsState;
   selectedSlotId: string;
   onSelectSlotId: (id: string) => void;
@@ -84,6 +85,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   companyKey,
   companyName,
   currentUserName,
+  lockedWorkerMode = false,
   state,
   selectedSlotId,
   onSelectSlotId,
@@ -103,6 +105,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
   const [queueTab, setQueueTab] = useState<'active' | 'completed'>('active');
+  const [onlyMyJobs, setOnlyMyJobs] = useState<boolean>(lockedWorkerMode);
 
   // Kiosk Mode (PIN-locked Shop-Floor Only Mode for shared tablets)
   const [kioskLocked, setKioskLocked] = useState(false);
@@ -155,10 +158,23 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     : null;
 
   const batchTarget = Math.max(1, activeSlotWo?.batch_qty || activePo?.quantity || 1);
-  const queueSlots = useMemo(
+  const allActiveQueueSlots = useMemo(
     () => state.scheduleSlots.filter((s) => s.status !== 'completed'),
     [state.scheduleSlots]
   );
+  const queueSlots = useMemo(() => {
+    if (!onlyMyJobs || !workerName.trim()) return allActiveQueueSlots;
+    const me = workerName.trim().toLowerCase();
+    const mine = allActiveQueueSlots.filter(
+      (s) => (s.assigned_worker || '').trim().toLowerCase().includes(me)
+    );
+    return mine.length > 0 ? mine : allActiveQueueSlots;
+  }, [allActiveQueueSlots, onlyMyJobs, workerName]);
+  const myAssignedCount = useMemo(() => {
+    const me = workerName.trim().toLowerCase();
+    if (!me) return 0;
+    return allActiveQueueSlots.filter((s) => (s.assigned_worker || '').trim().toLowerCase().includes(me)).length;
+  }, [allActiveQueueSlots, workerName]);
   const completedSlots = useMemo(
     () => state.scheduleSlots.filter((s) => s.status === 'completed'),
     [state.scheduleSlots]
@@ -511,6 +527,30 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           </button>
         </div>
 
+        {/* My Assigned Jobs vs All Shop Jobs Filter */}
+        {queueTab === 'active' && workerName.trim() && (
+          <div className="flex items-center justify-between gap-1 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setOnlyMyJobs(true)}
+              className={`flex-1 rounded-lg px-2 py-1 font-bold transition ${
+                onlyMyJobs ? 'bg-[#C26D3A]/15 text-[#A35629]' : 'bg-white/70 text-[#78716C]'
+              }`}
+            >
+              My Jobs ({myAssignedCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyMyJobs(false)}
+              className={`flex-1 rounded-lg px-2 py-1 font-bold transition ${
+                !onlyMyJobs ? 'bg-[#C26D3A]/15 text-[#A35629]' : 'bg-white/70 text-[#78716C]'
+              }`}
+            >
+              All ({allActiveQueueSlots.length})
+            </button>
+          </div>
+        )}
+
         {queueTab === 'completed' ? (
           completedSlots.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-stone-300 bg-white/60 p-5 text-center text-xs text-[#78716C]">
@@ -599,6 +639,12 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     <span>{mach?.machine_code || 'Unassigned'}</span>
                     <span className="tabular-nums">Qty {wo?.batch_qty || po?.quantity || '—'}</span>
                   </div>
+                  {slot.assigned_worker && (
+                    <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-900">
+                      <User className="h-2.5 w-2.5" />
+                      {slot.assigned_worker}
+                    </div>
+                  )}
                 </button>
               );
             })}
@@ -746,7 +792,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
             )}
           </div>
 
-          {/* Kiosk Lock Button */}
+          {/* Kiosk Lock Button (hidden when already in dedicated Worker Login Portal) */}
+          {!lockedWorkerMode && (
           <button
             type="button"
             onClick={() => {
@@ -763,6 +810,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
             {kioskLocked ? <Unlock className="h-3.5 w-3.5" /> : <Lock className="h-3.5 w-3.5 text-[#C26D3A]" />}
             <span className="hidden sm:inline">{kioskLocked ? 'Exit Kiosk' : 'Kiosk'}</span>
           </button>
+          )}
 
           {/* Right Panel Opener (Desktop Collapse/Expand & Mobile Drawer Trigger) */}
           <button

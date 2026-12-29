@@ -74,11 +74,30 @@ export interface MfgWorkOrder {
   created_at?: string;
 }
 
+export interface MfgWorker {
+  id: string;
+  company_key: string;
+  worker_name: string;
+  email: string;
+  role: 'operator' | 'supervisor' | 'qa';
+  primary_machine_code: string;
+  active: boolean;
+  created_at?: string;
+}
+
+export interface MfgWhoAmI {
+  approved: boolean;
+  role: 'owner' | 'operator' | 'supervisor' | 'qa' | 'guest';
+  companyKey: string;
+  worker: MfgWorker | null;
+}
+
 export interface MfgScheduleSlot {
   id: string;
   company_key: string;
   work_order_id: string;
   machine_id: string | null;
+  assigned_worker?: string;
   op_no: string;
   operation_name: string;
   est_setup_mins: number;
@@ -128,6 +147,69 @@ export interface FactoryOsState {
   scheduleSlots: MfgScheduleSlot[];
   workerLogs: MfgWorkerTimeLog[];
   benchmarks: MfgTimeBenchmark[];
+  workers: MfgWorker[];
+}
+
+export async function fetchMfgWhoAmI(opts: {
+  token?: string | null;
+  email?: string;
+  fullName?: string;
+}): Promise<MfgWhoAmI> {
+  const token = opts.token || (await getClerkSessionToken());
+  if (!token) {
+    return { approved: false, role: 'guest', companyKey: '', worker: null };
+  }
+  const res = await fetch(`${supabaseUrl}/functions/v1/mfg-factory-api`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseAnonKey,
+    },
+    body: JSON.stringify({
+      action: 'who_am_i',
+      email: opts.email || '',
+      fullName: opts.fullName || '',
+    }),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { approved: false, role: 'guest', companyKey: '', worker: null };
+  }
+  return {
+    approved: Boolean(json.approved),
+    role: json.role || 'owner',
+    companyKey: String(json.companyKey || ''),
+    worker: (json.worker as MfgWorker) || null,
+  };
+}
+
+export async function assignScheduleSlot(opts: {
+  slotId: string;
+  machineId?: string | null;
+  assignedWorker?: string;
+  operationName?: string;
+  routingReason?: string;
+}): Promise<void> {
+  await callMfgApi({ action: 'assign_slot', ...opts });
+}
+
+export async function addMfgWorker(
+  worker: Omit<MfgWorker, 'id' | 'company_key' | 'created_at'>
+): Promise<MfgWorker> {
+  const res = await callMfgApi<{ worker: MfgWorker }>({ action: 'add_worker', worker });
+  return res.worker;
+}
+
+export async function updateMfgWorker(
+  id: string,
+  patch: Partial<Pick<MfgWorker, 'worker_name' | 'email' | 'role' | 'primary_machine_code' | 'active'>>
+): Promise<void> {
+  await callMfgApi({ action: 'update_worker', id, patch });
+}
+
+export async function deleteMfgWorker(id: string): Promise<void> {
+  await callMfgApi({ action: 'delete_worker', id });
 }
 
 export async function fetchFactoryOsState(_companyKey: string = WM_COMPANY_KEY): Promise<FactoryOsState> {
@@ -175,6 +257,8 @@ export interface PlannedOperationInput {
   machineType: string;
   estSetupMins: number;
   estCycleMinsPerPc: number;
+  overrideMachineId?: string;
+  assignedWorker?: string;
 }
 
 export interface SimulatedOpSlot {
@@ -183,6 +267,7 @@ export interface SimulatedOpSlot {
   machineType: string;
   recommendedMachine: MfgMachine | null;
   defaultMachine: MfgMachine | null;
+  assignedWorker?: string;
   estSetupMins: number;
   estCycleMinsPerPc: number;
   totalHours: number;
@@ -340,7 +425,22 @@ export function simulateOrderAtp(opts: {
     let bestEnd = defEnd;
     let bestHours = defHours;
 
-    if (opts.useAiFastestRouting && pool.length > 1) {
+    const overrideMach = op.overrideMachineId
+      ? activeMachines.find((m) => m.id === op.overrideMachineId) || null
+      : null;
+
+    if (overrideMach) {
+      const eff = Math.max(50, overrideMach.efficiency_pct || 85) / 100;
+      const hrs = +((setupMins / 60) + ((opts.quantity * cycleMins) / 60) / eff).toFixed(2);
+      bestMachine = overrideMach;
+      bestStart = getMachineFreeAfter(overrideMach.id, virtualSlots, cursor);
+      bestEnd = addWorkingHours(bestStart, hrs, (overrideMach.shift_hours_per_day || 16) + overtimeExtra, {
+        skipSundays,
+        pmDateIso: overrideMach.next_pm_date,
+        pmBlockHours,
+      });
+      bestHours = hrs;
+    } else if (opts.useAiFastestRouting && pool.length > 1) {
       for (const m of pool) {
         const eff = Math.max(50, m.efficiency_pct || 85) / 100;
         const hrs = +((setupMins / 60) + ((opts.quantity * cycleMins) / 60) / eff).toFixed(2);
@@ -369,8 +469,9 @@ export function simulateOrderAtp(opts: {
     }
 
     const hoursSaved = Math.max(0, +((defEnd.getTime() - bestEnd.getTime()) / 3600000).toFixed(1));
-    const routingReason =
-      bestMachine && defaultMachine && bestMachine.id !== defaultMachine.id
+    const routingReason = overrideMach
+      ? `Owner assigned to ${overrideMach.machine_code}`
+      : bestMachine && defaultMachine && bestMachine.id !== defaultMachine.id
         ? `AI rerouted from ${defaultMachine.machine_code} to ${bestMachine.machine_code} (${bestMachine.efficiency_pct}% OEE, saves ${hoursSaved}h)`
         : bestMachine
           ? `Scheduled on ${bestMachine.machine_code} (${bestMachine.efficiency_pct}% OEE)`
@@ -382,6 +483,7 @@ export function simulateOrderAtp(opts: {
       machineType: op.machineType,
       recommendedMachine: bestMachine,
       defaultMachine,
+      assignedWorker: op.assignedWorker || '',
       estSetupMins: setupMins,
       estCycleMinsPerPc: cycleMins,
       totalHours: bestHours,
@@ -469,6 +571,7 @@ export async function confirmPurchaseOrderAndSchedule(opts: {
       operationName: o.operationName,
       machineId: o.recommendedMachine?.id || null,
       machineCode: o.recommendedMachine?.machine_code || '',
+      assignedWorker: o.assignedWorker || '',
       estSetupMins: o.estSetupMins,
       estCycleMinsPerPc: o.estCycleMinsPerPc,
       plannedStart: o.plannedStart.toISOString(),

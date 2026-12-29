@@ -101,31 +101,84 @@ Deno.serve(async (req: Request) => {
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
     const db = createClient(supabaseUrl, serviceRoleKey);
 
-    // Derive tenant company_key EXCLUSIVELY from server-side verified user record
+    const body = await req.json().catch(() => ({}));
+    const action = String(body.action || "");
+
+    // Look up existing access record
     const { data: userRow, error: userErr } = await db
       .from("ppap_user_access")
       .select("email, approved")
       .eq("clerk_user_id", clerkUserId)
       .maybeSingle();
-
     if (userErr) throw userErr;
-    const verifiedEmail = (userRow?.email || "").trim().toLowerCase();
-    if (!userRow?.approved || !verifiedEmail) {
+
+    const candidateEmail = String(userRow?.email || body.email || "").trim().toLowerCase();
+
+    // Check if this email was invited as an active company worker
+    let workerRow: any = null;
+    if (candidateEmail) {
+      const { data: wData } = await db
+        .from("mfg_workers")
+        .select("*")
+        .ilike("email", candidateEmail)
+        .eq("active", true)
+        .limit(1)
+        .maybeSingle();
+      workerRow = wData || null;
+    }
+
+    // If this is an invited active worker, auto-approve their ppap_user_access record
+    if (workerRow && (!userRow || !userRow.approved)) {
+      await db.from("ppap_user_access").upsert(
+        {
+          clerk_user_id: clerkUserId,
+          email: candidateEmail,
+          full_name: workerRow.worker_name || String(body.fullName || ""),
+          approved: true,
+          approved_at: new Date().toISOString(),
+        },
+        { onConflict: "clerk_user_id" }
+      );
+    }
+
+    const isApproved = Boolean(userRow?.approved || workerRow);
+    const verifiedEmail = String(userRow?.email || (workerRow ? candidateEmail : "")).trim().toLowerCase();
+
+    if (action === "who_am_i") {
+      if (!isApproved || !verifiedEmail) {
+        return jsonResp({ approved: false, role: "guest", companyKey: "", worker: null });
+      }
+      const resolvedKey = workerRow ? workerRow.company_key : deriveCompanyKey(verifiedEmail);
+      const resolvedRole = workerRow ? String(workerRow.role || "operator") : "owner";
+      return jsonResp({
+        approved: true,
+        role: resolvedRole,
+        companyKey: resolvedKey,
+        worker: workerRow,
+      });
+    }
+
+    if (!isApproved || !verifiedEmail) {
       return jsonResp({ error: "Forbidden: Account not approved for workspace access." }, 403);
     }
 
-    const companyKey = deriveCompanyKey(verifiedEmail);
-    const body = await req.json().catch(() => ({}));
-    const action = String(body.action || "");
+    const userRole = workerRow ? String(workerRow.role || "operator") : "owner";
+    const companyKey = workerRow ? workerRow.company_key : deriveCompanyKey(verifiedEmail);
+
+    const OPERATOR_ALLOWED = new Set(["fetch_state", "update_slot_status", "log_worker_time"]);
+    if (userRole === "operator" && !OPERATOR_ALLOWED.has(action)) {
+      return jsonResp({ error: "Forbidden: Operator accounts can only access Shop-Floor Timer actions." }, 403);
+    }
 
     if (action === "fetch_state") {
-      const [mRes, poRes, woRes, slotRes, logRes, benchRes] = await Promise.all([
+      const [mRes, poRes, woRes, slotRes, logRes, benchRes, workerRes] = await Promise.all([
         db.from("mfg_machines").select("*").eq("company_key", companyKey).order("machine_code"),
         db.from("mfg_purchase_orders").select("*").eq("company_key", companyKey).order("created_at", { ascending: false }),
         db.from("mfg_work_orders").select("*").eq("company_key", companyKey).order("created_at", { ascending: false }),
         db.from("mfg_schedule_slots").select("*").eq("company_key", companyKey).order("planned_start"),
         db.from("mfg_worker_time_logs").select("*").eq("company_key", companyKey).order("logged_at", { ascending: false }).limit(50),
         db.from("mfg_time_benchmarks").select("*").eq("company_key", companyKey).order("updated_at", { ascending: false }),
+        db.from("mfg_workers").select("*").eq("company_key", companyKey).order("worker_name"),
       ]);
       return jsonResp({
         machines: mRes.data || [],
@@ -134,6 +187,7 @@ Deno.serve(async (req: Request) => {
         scheduleSlots: slotRes.data || [],
         workerLogs: logRes.data || [],
         benchmarks: benchRes.data || [],
+        workers: workerRes.data || [],
       });
     }
 
@@ -277,6 +331,7 @@ Deno.serve(async (req: Request) => {
           company_key: companyKey,
           work_order_id: woData.id,
           machine_id: o.machineId || null,
+          assigned_worker: String(o.assignedWorker || "").trim(),
           op_no: String(o.opNo || ""),
           operation_name: String(o.operationName || ""),
           est_setup_mins: Number(o.estSetupMins) || 30,
@@ -291,6 +346,74 @@ Deno.serve(async (req: Request) => {
       }
 
       return jsonResp({ po: poData, wo: woData });
+    }
+
+    if (action === "assign_slot") {
+      const slotId = String(body.slotId || "");
+      const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+      if (body.machineId !== undefined) patch.machine_id = body.machineId || null;
+      if (body.assignedWorker !== undefined) patch.assigned_worker = String(body.assignedWorker || "").trim();
+      if (body.operationName !== undefined) patch.operation_name = String(body.operationName || "").trim();
+      if (body.routingReason !== undefined) patch.routing_reason = String(body.routingReason || "");
+      const { error } = await db
+        .from("mfg_schedule_slots")
+        .update(patch)
+        .eq("id", slotId)
+        .eq("company_key", companyKey);
+      if (error) throw error;
+      return jsonResp({ ok: true });
+    }
+
+    if (action === "add_worker") {
+      const w = body.worker || {};
+      const cleanName = String(w.worker_name || "").trim();
+      const cleanEmail = String(w.email || "").trim().toLowerCase();
+      if (!cleanName || !cleanEmail) {
+        return jsonResp({ error: "Worker Name and Email are required." }, 400);
+      }
+      const { data, error } = await db
+        .from("mfg_workers")
+        .insert({
+          company_key: companyKey,
+          worker_name: cleanName,
+          email: cleanEmail,
+          role: String(w.role || "operator"),
+          primary_machine_code: String(w.primary_machine_code || "").trim(),
+          active: w.active !== false,
+        })
+        .select("*")
+        .single();
+      if (error) throw error;
+      return jsonResp({ worker: data });
+    }
+
+    if (action === "update_worker") {
+      const id = String(body.id || "");
+      const patch = body.patch || {};
+      const allowed: Record<string, unknown> = {};
+      for (const k of ["worker_name", "email", "role", "primary_machine_code", "active"]) {
+        if (patch[k] !== undefined) {
+          allowed[k] = k === "email" ? String(patch[k]).trim().toLowerCase() : patch[k];
+        }
+      }
+      const { error } = await db
+        .from("mfg_workers")
+        .update(allowed)
+        .eq("id", id)
+        .eq("company_key", companyKey);
+      if (error) throw error;
+      return jsonResp({ ok: true });
+    }
+
+    if (action === "delete_worker") {
+      const id = String(body.id || "");
+      const { error } = await db
+        .from("mfg_workers")
+        .delete()
+        .eq("id", id)
+        .eq("company_key", companyKey);
+      if (error) throw error;
+      return jsonResp({ ok: true });
     }
 
     if (action === "update_po") {

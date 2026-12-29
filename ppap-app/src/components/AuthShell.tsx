@@ -4,7 +4,9 @@ import { Loader2 } from 'lucide-react';
 import App from '../App';
 import { LandingPage } from './LandingPage';
 import { FirstLoginOtpGate } from './FirstLoginOtpGate';
+import { WorkerPortalView } from './WorkerPortalView';
 import { callAdminOtpFunction } from '../lib/supabase';
+import { fetchMfgWhoAmI, type MfgWorker } from '../lib/factoryOsApi';
 import {
   configureTelemetryAuth,
   heartbeatLoginEvent,
@@ -19,6 +21,7 @@ export const AuthShell: React.FC = () => {
 
   const [checkingAccess, setCheckingAccess] = useState(false);
   const [approvedUserId, setApprovedUserId] = useState<string | null>(null);
+  const [workerPortal, setWorkerPortal] = useState<{ companyKey: string; worker: MfgWorker } | null>(null);
   const [hasPendingOtp, setHasPendingOtp] = useState(false);
   const [adminEmail, setAdminEmail] = useState(ADMIN_OTP_EMAIL);
   const [checkedUserId, setCheckedUserId] = useState<string | null>(null);
@@ -56,6 +59,7 @@ export const AuthShell: React.FC = () => {
     if (!authLoaded || !userLoaded) return;
     if (!isSignedIn || !userId) {
       setApprovedUserId(null);
+      setWorkerPortal(null);
       setCheckedUserId(null);
       setHasPendingOtp(false);
       setCheckingAccess(false);
@@ -87,16 +91,34 @@ export const AuthShell: React.FC = () => {
         const email = curUser?.primaryEmailAddress?.emailAddress || '';
         const fullName = curUser?.fullName || curUser?.firstName || '';
 
-        const res = await callAdminOtpFunction(token, {
-          action: 'check_status',
-          email,
-          fullName,
-        });
+        const [res, who] = await Promise.all([
+          callAdminOtpFunction(token, {
+            action: 'check_status',
+            email,
+            fullName,
+          }).catch(() => ({ approved: false, hasPendingOtp: false, adminEmail: ADMIN_OTP_EMAIL })),
+          fetchMfgWhoAmI({ token, email, fullName }).catch(() => ({
+            approved: false,
+            role: 'guest' as const,
+            companyKey: '',
+            worker: null,
+          })),
+        ]);
         if (verifySeqRef.current !== seq) return;
 
         if (res.adminEmail) setAdminEmail(res.adminEmail);
         setHasPendingOtp(Boolean(res.hasPendingOtp));
-        if (res.approved) {
+
+        // If company owner added this email as an Operator, auto-approve & route straight to Worker Portal
+        const isOperatorWorker = Boolean(who.approved && who.worker && who.role === 'operator');
+        if (isOperatorWorker && who.worker) {
+          setWorkerPortal({ companyKey: who.companyKey, worker: who.worker });
+        } else {
+          setWorkerPortal(null);
+        }
+
+        const isApprovedNow = Boolean(res.approved || who.approved);
+        if (isApprovedNow) {
           setApprovedUserId(uid);
           if (window.location.hash.includes('sign-')) {
             history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -107,7 +129,7 @@ export const AuthShell: React.FC = () => {
           void logLoginEvent(token, {
             email,
             fullName,
-            approved: Boolean(res.approved),
+            approved: isApprovedNow,
           }).then((evId) => {
             if (evId) loginEventIdRef.current = evId;
           });
@@ -176,6 +198,16 @@ export const AuthShell: React.FC = () => {
     );
   }
 
-  // 5. Verified account enters the full PPAP Dashboard
+  // 5a. Company-invited Shop-Floor Operator lands directly in the locked Worker Portal
+  if (workerPortal) {
+    return (
+      <WorkerPortalView
+        companyKey={workerPortal.companyKey}
+        worker={workerPortal.worker}
+      />
+    );
+  }
+
+  // 5b. Verified Owner / Engineer account enters the full PPAP & Factory OS Dashboard
   return <App />;
 };

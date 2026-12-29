@@ -62,3 +62,4 @@
 - [x] RFQ delete confirmation, Draft→Won confirmation guard, `localStorage` draft persistence, consistent Unit + Grand Total display, and audit log trail.
 - [x] URL hash tab persistence (`#rfq_quote`, `#factory_os`, etc.) and Admin Dashboard 8h idle session cap.
 - [x] Mobile-first Shop-Floor Execution Station (`ShopFloorStation.tsx`) with sticky bottom footer nav, collapsible Right Shift-Queue Panel Opener, persistent sleep-safe timer, Pass/Fail CTQ history + QA Hold, and PIN-locked Shop-Floor Kiosk Mode.
+- [x] Owner Job Dispatch & Worker Assignment Board (override auto-assigned machines + assign workers per job), Company Workers registry (`mfg_workers`), server-enforced Operator RBAC in `mfg-factory-api`, and direct Worker Login Portal (`WorkerPortalView.tsx`).

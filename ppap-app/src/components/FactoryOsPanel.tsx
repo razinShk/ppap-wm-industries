@@ -16,6 +16,7 @@ import {
   Send,
   Loader2,
   Zap,
+  Users,
 } from 'lucide-react';
 import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
 import { ShopFloorStation } from './ShopFloorStation';
@@ -26,9 +27,12 @@ import {
 } from '../lib/supabase';
 import {
   addMfgMachine,
+  addMfgWorker,
   applyWhatIfTimetable,
+  assignScheduleSlot,
   confirmPurchaseOrderAndSchedule,
   deleteMfgMachine,
+  deleteMfgWorker,
   deletePurchaseOrder,
   fetchFactoryOsState,
   rerouteScheduleSlot,
@@ -36,10 +40,12 @@ import {
   simulateOrderAtp,
   simulateWhatIfTimetable,
   updateMfgMachine,
+  updateMfgWorker,
   updatePurchaseOrder,
   type FactoryOsState,
   type MfgMachine,
   type MfgPurchaseOrder,
+  type MfgWorker,
   type PlannedOperationInput,
   type WhatIfImpactResult,
 } from '../lib/factoryOsApi';
@@ -78,7 +84,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
   onToast,
   onError,
 }) => {
-  const [subTab, setSubTab] = useState<'command' | 'po_atp' | 'worker' | 'machines'>('command');
+  const [subTab, setSubTab] = useState<'command' | 'po_atp' | 'worker' | 'machines' | 'workers'>('command');
   const [state, setState] = useState<FactoryOsState>({
     machines: [],
     purchaseOrders: [],
@@ -86,6 +92,13 @@ export const FactoryOsPanel: React.FC<Props> = ({
     scheduleSlots: [],
     workerLogs: [],
     benchmarks: [],
+    workers: [],
+  });
+  const [newWorker, setNewWorker] = useState({
+    worker_name: '',
+    email: '',
+    role: 'operator' as MfgWorker['role'],
+    primary_machine_code: '',
   });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -444,6 +457,31 @@ export const FactoryOsPanel: React.FC<Props> = ({
     }
   }
 
+  async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] p-4 text-[#1C1917] md:p-6">
       <div className="mx-auto max-w-7xl space-y-5">
@@ -474,10 +512,36 @@ export const FactoryOsPanel: React.FC<Props> = ({
               { id: 'po_atp' as const, label: 'New PO & Ship Date', icon: PackageCheck },
               { id: 'worker' as const, label: 'Shop-Floor Timer', icon: Clock },
               { id: 'machines' as const, label: `Machines (${state.machines.length})`, icon: Wrench },
+              { id: 'workers' as const, label: `Workers (${state.workers.length})`, icon: Users },
             ].map((t) => {
               const Icon = t.icon;
               const active = subTab === t.id;
-              return (
+              async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                 <button
                   key={t.id}
                   type="button"
@@ -614,7 +678,32 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         }, 0);
                         const idleHrs = Math.max(0, Math.round(m.shift_hours_per_day * 6 - busyHrs));
 
-                        return (
+                        async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                           <div key={m.id} className="grid grid-cols-7 items-center gap-2">
                             <div className="pr-2">
                               <div className="flex items-center justify-between gap-1">
@@ -647,7 +736,32 @@ export const FactoryOsPanel: React.FC<Props> = ({
                               <div className="pointer-events-none absolute inset-0 grid grid-cols-6">
                                 {ganttDays.map((d) => {
                                   const isSun = skipSundays && d.getDay() === 0;
-                                  return (
+                                  async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                                     <div
                                       key={d.toISOString()}
                                       className={`border-r border-stone-200/50 last:border-none ${
@@ -663,7 +777,32 @@ export const FactoryOsPanel: React.FC<Props> = ({
                                 const pmMs = new Date(`${m.next_pm_date.slice(0, 10)}T08:00:00`).getTime();
                                 if (pmMs >= day0Ms && pmMs < day0Ms + windowMs) {
                                   const pmLeft = ((pmMs - day0Ms) / windowMs) * 100;
-                                  return (
+                                  async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                                     <div
                                       style={{ left: `${pmLeft}%`, width: '5.5%' }}
                                       className="pointer-events-none absolute top-1.5 bottom-1.5 z-10 flex items-center justify-center rounded-md border border-stone-400/70 bg-stone-300/80 text-[9px] font-bold text-stone-700"
@@ -722,7 +861,32 @@ export const FactoryOsPanel: React.FC<Props> = ({
                                       const durLabel = formatSlotDuration(rawHrs);
                                       const topPct = totalLanes === 1 ? 12 : (lane / totalLanes) * 100 + 4;
                                       const heightPct = totalLanes === 1 ? 76 : 100 / totalLanes - 8;
-                                      return (
+                                      async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                                         <button
                                           key={slot.id}
                                           type="button"
@@ -943,6 +1107,176 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 </div>
               </div>
             </div>
+
+            {/* Job Dispatch & Worker Assignment Board (Owner sees auto-assignments & can override machine + worker) */}
+            <div className={`${GLASS_CARD} p-5`}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#1C1917]">
+                    Job Dispatch &amp; Worker Assignment ({state.scheduleSlots.filter((s) => s.status !== 'completed').length} Active Ops)
+                  </h2>
+                  <p className="text-xs text-[#78716C]">
+                    Review auto-assigned machines, switch any machine manually, and assign a worker to each job &amp; machine.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubTab('workers')}
+                  className="inline-flex items-center gap-1.5 rounded-full border border-stone-200 bg-white px-3 py-1.5 text-xs font-semibold text-[#57534E] hover:border-[#C26D3A] hover:text-[#C26D3A]"
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  Manage Workers ({state.workers.length})
+                </button>
+              </div>
+
+              <datalist id="factory-workers-datalist">
+                {state.workers.filter((w) => w.active).map((w) => (
+                  <option key={w.id} value={w.worker_name} />
+                ))}
+              </datalist>
+
+              {state.scheduleSlots.filter((s) => s.status !== 'completed').length === 0 ? (
+                <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 p-6 text-center text-xs text-[#78716C]">
+                  No active scheduled operations. Confirm a PO in &quot;New PO &amp; Ship Date&quot; or convert an RFQ to populate jobs here.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-stone-200 text-[11px] font-bold uppercase text-[#78716C]">
+                        <th className="py-2 px-2">PO / Part</th>
+                        <th className="py-2 px-2">Op &amp; Operation</th>
+                        <th className="py-2 px-2">Assigned Machine</th>
+                        <th className="py-2 px-2">Assigned Worker</th>
+                        <th className="py-2 px-2">Status</th>
+                        <th className="py-2 px-2 text-right">Timer</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {state.scheduleSlots
+                        .filter((s) => s.status !== 'completed')
+                        .map((slot) => {
+                          const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
+                          const po = wo ? state.purchaseOrders.find((p) => p.id === wo.po_id) : null;
+                          return (
+                            <tr key={slot.id} className="border-b border-stone-100 hover:bg-white/50">
+                              <td className="py-2 px-2">
+                                <div className="font-bold text-[#1C1917]">
+                                  {po?.po_number || wo?.wo_number || 'WO'}
+                                </div>
+                                <div className="text-[10px] text-[#78716C]">
+                                  {wo?.part_no || ''} · Qty {wo?.batch_qty || po?.quantity || '—'}
+                                </div>
+                              </td>
+                              <td className="py-2 px-2">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded bg-[#FAF7F2] px-1.5 py-0.5 text-[10px] font-bold text-[#C26D3A]">
+                                    Op {slot.op_no}
+                                  </span>
+                                  <input
+                                    defaultValue={slot.operation_name}
+                                    onBlur={async (e) => {
+                                      const val = e.target.value.trim();
+                                      if (val && val !== slot.operation_name) {
+                                        await assignScheduleSlot({ slotId: slot.id, operationName: val });
+                                        await refresh();
+                                        onToast(`Updated Op ${slot.op_no} name`);
+                                      }
+                                    }}
+                                    className="w-44 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                                  />
+                                </div>
+                                {slot.routing_reason && (
+                                  <div className="mt-0.5 truncate max-w-60 text-[10px] text-[#78716C]">
+                                    {slot.routing_reason}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-2 px-2">
+                                <select
+                                  value={slot.machine_id || ''}
+                                  onChange={async (e) => {
+                                    const nextMId = e.target.value || null;
+                                    const nextM = state.machines.find((m) => m.id === nextMId);
+                                    await assignScheduleSlot({
+                                      slotId: slot.id,
+                                      machineId: nextMId,
+                                      routingReason: nextM
+                                        ? `Owner assigned to ${nextM.machine_code}`
+                                        : 'Unassigned',
+                                    });
+                                    await refresh();
+                                    onToast(
+                                      nextM
+                                        ? `Assigned Op ${slot.op_no} to ${nextM.machine_code}`
+                                        : `Unassigned Op ${slot.op_no}`
+                                    );
+                                  }}
+                                  className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-[#1C1917]"
+                                >
+                                  <option value="">Unassigned</option>
+                                  {state.machines.map((m) => (
+                                    <option key={m.id} value={m.id}>
+                                      {m.machine_code} · {m.machine_type}
+                                    </option>
+                                  ))}
+                                </select>
+                              </td>
+                              <td className="py-2 px-2">
+                                <input
+                                  list="factory-workers-datalist"
+                                  defaultValue={slot.assigned_worker || ''}
+                                  placeholder="Assign worker…"
+                                  onBlur={async (e) => {
+                                    const val = e.target.value.trim();
+                                    if (val !== (slot.assigned_worker || '')) {
+                                      await assignScheduleSlot({ slotId: slot.id, assignedWorker: val });
+                                      await refresh();
+                                      onToast(
+                                        val
+                                          ? `Assigned ${val} to Op ${slot.op_no}`
+                                          : `Cleared worker on Op ${slot.op_no}`
+                                      );
+                                    }
+                                  }}
+                                  className="w-36 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#1C1917] focus:border-[#C26D3A] focus:outline-none"
+                                />
+                              </td>
+                              <td className="py-2 px-2">
+                                <span
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold capitalize ${
+                                    slot.status === 'running'
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : slot.status === 'setup'
+                                        ? 'bg-blue-100 text-blue-800'
+                                        : slot.status === 'paused'
+                                          ? 'bg-amber-100 text-amber-900'
+                                          : 'bg-stone-200/80 text-stone-700'
+                                  }`}
+                                >
+                                  {slot.status === 'scheduled' ? 'Queued' : slot.status}
+                                </span>
+                              </td>
+                              <td className="py-2 px-2 text-right">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setSelectedSlotId(slot.id);
+                                    setSubTab('worker');
+                                  }}
+                                  className="rounded-lg bg-[#C26D3A]/10 px-2.5 py-1 text-[11px] font-bold text-[#A35629] hover:bg-[#C26D3A]/20"
+                                >
+                                  Open
+                                </button>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -1059,7 +1393,32 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 <div className="space-y-2.5">
                   {plannedOps.map((op, idx) => {
                     const sim = simulation.ops[idx];
-                    return (
+                    async function handleAddWorker(e: React.FormEvent) {
+    e.preventDefault();
+    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
+      onError('Please enter Worker Name and Email.');
+      return;
+    }
+    setSaving(true);
+    try {
+      await addMfgWorker({
+        worker_name: newWorker.worker_name.trim(),
+        email: newWorker.email.trim().toLowerCase(),
+        role: newWorker.role,
+        primary_machine_code: newWorker.primary_machine_code,
+        active: true,
+      });
+      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
+      await refresh();
+      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
+    } catch (err: any) {
+      onError(err?.message || 'Failed to add worker');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
                       <div key={idx} className="rounded-xl border border-stone-200/70 bg-white/80 p-3 text-xs space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-[#1C1917]">
@@ -1123,6 +1482,37 @@ export const FactoryOsPanel: React.FC<Props> = ({
                             </span>
                           </div>
                         )}
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            value={op.overrideMachineId || ''}
+                            onChange={(e) =>
+                              setPlannedOps((prev) =>
+                                prev.map((x, i) =>
+                                  i === idx ? { ...x, overrideMachineId: e.target.value || undefined } : x
+                                )
+                              )
+                            }
+                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px] font-medium"
+                          >
+                            <option value="">Auto Machine (Fastest)</option>
+                            {state.machines.map((m) => (
+                              <option key={m.id} value={m.id}>
+                                Force: {m.machine_code}
+                              </option>
+                            ))}
+                          </select>
+                          <input
+                            list="factory-workers-datalist"
+                            value={op.assignedWorker || ''}
+                            onChange={(e) =>
+                              setPlannedOps((prev) =>
+                                prev.map((x, i) => (i === idx ? { ...x, assignedWorker: e.target.value } : x))
+                              )
+                            }
+                            placeholder="Assign worker (optional)"
+                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-[11px]"
+                          />
+                        </div>
                       </div>
                     );
                   })}
@@ -1572,6 +1962,175 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* ==================== SUB-TAB 5: COMPANY WORKERS & SHOP-FLOOR LOGINS ==================== */}
+        {subTab === 'workers' && (
+          <div className={`${GLASS_CARD} p-5 space-y-4`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-[#1C1917]">
+                  Company Workers &amp; Direct Shop-Floor Logins ({state.workers.length})
+                </h2>
+                <p className="text-xs text-[#78716C]">
+                  Add a worker&apos;s email here. When an <strong>Operator</strong> signs in with Google/email, they land <strong>directly in the Shop-Floor Timer</strong> with zero access to RFQ prices, margins, or owner controls.
+                </p>
+              </div>
+            </div>
+
+            <form onSubmit={(e) => void handleAddWorker(e)} className="grid grid-cols-1 gap-2 sm:grid-cols-5">
+              <input
+                required
+                value={newWorker.worker_name}
+                onChange={(e) => setNewWorker({ ...newWorker, worker_name: e.target.value })}
+                placeholder="Worker Name (e.g. Rakesh K.)"
+                className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs font-semibold"
+              />
+              <input
+                required
+                type="email"
+                value={newWorker.email}
+                onChange={(e) => setNewWorker({ ...newWorker, email: e.target.value })}
+                placeholder="Worker Email (Google / Gmail)"
+                className="rounded-xl border border-stone-200 bg-white px-3 py-2 text-xs"
+              />
+              <select
+                value={newWorker.role}
+                onChange={(e) => setNewWorker({ ...newWorker, role: e.target.value as MfgWorker['role'] })}
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs font-semibold"
+              >
+                <option value="operator">Operator (Shop-Floor Only)</option>
+                <option value="supervisor">Supervisor (Full Factory OS)</option>
+                <option value="qa">QA Engineer (Full Workspace)</option>
+              </select>
+              <select
+                value={newWorker.primary_machine_code}
+                onChange={(e) => setNewWorker({ ...newWorker, primary_machine_code: e.target.value })}
+                className="rounded-xl border border-stone-200 bg-white px-2.5 py-2 text-xs"
+              >
+                <option value="">Any Machine</option>
+                {state.machines.map((m) => (
+                  <option key={m.id} value={m.machine_code}>
+                    {m.machine_code} · {m.machine_type}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="submit"
+                disabled={saving}
+                className="inline-flex items-center justify-center gap-1 rounded-xl bg-[#C26D3A] px-3 py-2 text-xs font-bold text-white hover:bg-[#A85A2B] disabled:opacity-50"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Add Worker
+              </button>
+            </form>
+
+            {state.workers.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 p-6 text-center text-xs text-[#78716C]">
+                No workers added yet. Add your first CNC operator&apos;s email above to enable direct Shop-Floor login.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-stone-200 text-[11px] font-bold uppercase text-[#78716C]">
+                      <th className="py-2 px-2">Worker Name</th>
+                      <th className="py-2 px-2">Login Email</th>
+                      <th className="py-2 px-2">Role</th>
+                      <th className="py-2 px-2">Primary Machine</th>
+                      <th className="py-2 px-2">Access</th>
+                      <th className="py-2 px-2 text-center">Del</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {state.workers.map((w) => (
+                      <tr key={w.id} className="border-b border-stone-100">
+                        <td className="py-2 px-2">
+                          <input
+                            defaultValue={w.worker_name}
+                            onBlur={async (e) => {
+                              const val = e.target.value.trim();
+                              if (val && val !== w.worker_name) {
+                                await updateMfgWorker(w.id, { worker_name: val });
+                                await refresh();
+                                onToast(`Updated worker name to ${val}`);
+                              }
+                            }}
+                            className="w-36 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-xs font-bold hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                          />
+                        </td>
+                        <td className="py-2 px-2 font-mono text-[11px] text-[#57534E]">{w.email}</td>
+                        <td className="py-2 px-2">
+                          <select
+                            value={w.role}
+                            onChange={async (e) => {
+                              await updateMfgWorker(w.id, { role: e.target.value as MfgWorker['role'] });
+                              await refresh();
+                              onToast(`Updated ${w.worker_name}'s role`);
+                            }}
+                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold"
+                          >
+                            <option value="operator">Operator (Shop-Floor Only)</option>
+                            <option value="supervisor">Supervisor</option>
+                            <option value="qa">QA Engineer</option>
+                          </select>
+                        </td>
+                        <td className="py-2 px-2">
+                          <select
+                            value={w.primary_machine_code || ''}
+                            onChange={async (e) => {
+                              await updateMfgWorker(w.id, { primary_machine_code: e.target.value });
+                              await refresh();
+                              onToast(`Updated ${w.worker_name}'s machine`);
+                            }}
+                            className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs"
+                          >
+                            <option value="">Any Machine</option>
+                            {state.machines.map((m) => (
+                              <option key={m.id} value={m.machine_code}>
+                                {m.machine_code}
+                              </option>
+                            ))}
+                          </select>
+                        </td>
+                        <td className="py-2 px-2">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await updateMfgWorker(w.id, { active: !w.active });
+                              await refresh();
+                              onToast(`${w.worker_name} ${!w.active ? 'enabled' : 'disabled'}`);
+                            }}
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                              w.active
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : 'bg-stone-200 text-stone-600'
+                            }`}
+                          >
+                            {w.active ? 'Active' : 'Disabled'}
+                          </button>
+                        </td>
+                        <td className="py-2 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!window.confirm(`Remove worker ${w.worker_name} (${w.email})?`)) return;
+                              await deleteMfgWorker(w.id);
+                              await refresh();
+                              onToast(`Removed worker ${w.worker_name}`);
+                            }}
+                            className="rounded-lg p-1 text-stone-400 hover:bg-rose-50 hover:text-rose-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>
