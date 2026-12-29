@@ -635,8 +635,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           : 'relative'
       }`}
     >
-      {/* Top Frosted Station Header */}
-      <div className={`${GLASS_CARD} mb-4 flex flex-wrap items-center justify-between gap-2.5 px-4 py-3`}>
+      {/* Top Frosted Station Header (relative z-30 so Operator popover always floats above cards below) */}
+      <div className={`${GLASS_CARD} relative z-30 mb-4 flex flex-wrap items-center justify-between gap-2.5 px-4 py-3`}>
         <div className="flex min-w-0 items-center gap-2.5">
           <span
             className={`h-3 w-3 shrink-0 rounded-full ${
@@ -690,23 +690,43 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
             </button>
 
             {operatorPickerOpen && (
-              <div className="absolute right-0 top-10 z-40 w-56 rounded-2xl border border-stone-200 bg-white p-3 shadow-xl">
-                <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold text-[#1C1917]">
-                  <span className="inline-flex items-center gap-1">
-                    <User className="h-3 w-3 text-[#C26D3A]" /> Operator Name
+              <div className="absolute right-0 top-11 z-50 w-64 rounded-2xl border border-stone-200 bg-white p-3.5 shadow-2xl">
+                <div className="mb-2 flex items-center justify-between text-xs font-bold text-[#1C1917]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <User className="h-3.5 w-3.5 text-[#C26D3A]" /> Operator Name
                   </span>
-                  <button type="button" onClick={() => setOperatorPickerOpen(false)}>
-                    <X className="h-3.5 w-3.5 text-stone-400" />
+                  <button
+                    type="button"
+                    onClick={() => setOperatorPickerOpen(false)}
+                    className="rounded-lg p-0.5 text-stone-400 hover:bg-stone-100 hover:text-stone-700"
+                  >
+                    <X className="h-3.5 w-3.5" />
                   </button>
                 </div>
-                <input
-                  value={workerName}
-                  onChange={(e) => setWorkerName(e.target.value)}
-                  placeholder="Enter operator name"
-                  className="w-full rounded-xl border border-stone-200 px-2.5 py-1.5 text-xs font-semibold outline-none focus:border-[#C26D3A]"
-                />
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    rememberOperator(workerName);
+                    setOperatorPickerOpen(false);
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    value={workerName}
+                    onChange={(e) => setWorkerName(e.target.value)}
+                    placeholder="Enter operator name"
+                    autoFocus
+                    className="min-w-0 flex-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1C1917] outline-none focus:border-[#C26D3A]"
+                  />
+                  <button
+                    type="submit"
+                    className="shrink-0 rounded-xl bg-[#C26D3A] px-3 py-1.5 text-xs font-bold text-white hover:bg-[#A85A2B]"
+                  >
+                    Save
+                  </button>
+                </form>
                 {recentOperators.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1">
+                  <div className="mt-2.5 flex flex-wrap gap-1">
                     {recentOperators.map((op) => (
                       <button
                         key={op}
@@ -715,7 +735,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                           setWorkerName(op);
                           setOperatorPickerOpen(false);
                         }}
-                        className="rounded-full bg-stone-100 px-2 py-0.5 text-[10px] font-semibold text-stone-700 hover:bg-amber-100 hover:text-amber-900"
+                        className="rounded-full bg-stone-100 px-2.5 py-1 text-[10px] font-semibold text-stone-700 hover:bg-amber-100 hover:text-amber-900"
                       >
                         {op}
                       </button>
