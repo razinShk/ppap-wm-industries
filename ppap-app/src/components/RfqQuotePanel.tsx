@@ -235,10 +235,19 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   const [quoteNo, setQuoteNo] = useState(
     () => `RFQ-${new Date().getFullYear().toString().slice(-2)}${String(Date.now()).slice(-4)}`
   );
-  const [partInfo, setPartInfo] = useState<RfqAnalysisResult['partInfo']>(SAMPLE_RFQ_RESULT.partInfo);
+  const [partInfo, setPartInfo] = useState<RfqAnalysisResult['partInfo']>({
+    partNo: '',
+    partName: '',
+    customerName: '',
+    drawingRev: '00',
+    material: '',
+    weightKg: 0,
+    complexity: 'Medium',
+  });
   const [dfmRisks, setDfmRisks] = useState<RfqDfmRisk[]>([]);
   const [operations, setOperations] = useState<RfqOperationEstimate[]>([]);
   const [rateOverrides, setRateOverrides] = useState<Record<string, number>>({});
+  const [auditLog, setAuditLog] = useState<Array<{ at: string; action: string; status: string; note?: string }>>([]);
 
   // Costing Parameters
   const [currency, setCurrency] = useState<'INR' | 'USD'>('INR');
@@ -267,6 +276,128 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
 
   const sym = currency === 'INR' ? '₹' : '$';
   const totalNre = fixtureCost + dieCost + gaugeCost + ppapFee;
+  const draftStorageKey = `wm_rfq_draft_v1_${companyKey}`;
+
+  // Restore unsaved RFQ draft on mount so reload never discards work
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(draftStorageKey);
+      if (!raw) return;
+      const d = JSON.parse(raw);
+      if (!d || !d.hasQuote) return;
+      if (d.quoteNo) setQuoteNo(d.quoteNo);
+      if (d.activeRfqId !== undefined) setActiveRfqId(d.activeRfqId);
+      if (typeof d.rfqRevision === 'number') setRfqRevision(d.rfqRevision);
+      if (d.rfqStatus) setRfqStatus(d.rfqStatus);
+      if (d.partInfo) setPartInfo(d.partInfo);
+      if (Array.isArray(d.dfmRisks)) setDfmRisks(d.dfmRisks);
+      if (Array.isArray(d.operations)) setOperations(d.operations);
+      if (d.rateOverrides) setRateOverrides(d.rateOverrides);
+      if (Array.isArray(d.auditLog)) setAuditLog(d.auditLog);
+      if (d.currency === 'INR' || d.currency === 'USD') setCurrency(d.currency);
+      if (d.rfqQty) setRfqQty(Number(d.rfqQty));
+      if (d.materialRatePerKg != null) setMaterialRatePerKg(Number(d.materialRatePerKg));
+      if (d.scrapAllowancePct != null) setScrapAllowancePct(Number(d.scrapAllowancePct));
+      if (d.outsourceCostPerPc != null) setOutsourceCostPerPc(Number(d.outsourceCostPerPc));
+      if (d.toolingCostPerPc != null) setToolingCostPerPc(Number(d.toolingCostPerPc));
+      if (d.packagingPerPc != null) setPackagingPerPc(Number(d.packagingPerPc));
+      if (d.marginPct != null) setMarginPct(Number(d.marginPct));
+      if (d.materialLeadDays != null) setMaterialLeadDays(Number(d.materialLeadDays));
+      if (d.outsourceDays != null) setOutsourceDays(Number(d.outsourceDays));
+      if (d.fixtureCost != null) setFixtureCost(Number(d.fixtureCost));
+      if (d.dieCost != null) setDieCost(Number(d.dieCost));
+      if (d.gaugeCost != null) setGaugeCost(Number(d.gaugeCost));
+      if (d.ppapFee != null) setPpapFee(Number(d.ppapFee));
+      if (d.nreMode === 'upfront' || d.nreMode === 'amortized') setNreMode(d.nreMode);
+      if (d.taxPct != null) setTaxPct(Number(d.taxPct));
+      if (d.hsnCode) setHsnCode(String(d.hsnCode));
+      if (d.incoterm) setIncoterm(String(d.incoterm));
+      if (d.paymentTerms) setPaymentTerms(String(d.paymentTerms));
+      if (d.drawingFileName) setDrawingFileName(String(d.drawingFileName));
+      setHasQuote(true);
+    } catch {
+      // ignore corrupted draft
+    }
+  }, [draftStorageKey]);
+
+  // Auto-save active RFQ draft to localStorage
+  useEffect(() => {
+    try {
+      if (!hasQuote) {
+        localStorage.removeItem(draftStorageKey);
+        return;
+      }
+      localStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          hasQuote,
+          activeRfqId,
+          quoteNo,
+          rfqRevision,
+          rfqStatus,
+          drawingFileName,
+          partInfo,
+          dfmRisks,
+          operations,
+          rateOverrides,
+          auditLog,
+          currency,
+          rfqQty,
+          materialRatePerKg,
+          scrapAllowancePct,
+          outsourceCostPerPc,
+          toolingCostPerPc,
+          packagingPerPc,
+          marginPct,
+          materialLeadDays,
+          outsourceDays,
+          fixtureCost,
+          dieCost,
+          gaugeCost,
+          ppapFee,
+          nreMode,
+          taxPct,
+          hsnCode,
+          incoterm,
+          paymentTerms,
+        })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, [
+    draftStorageKey,
+    hasQuote,
+    activeRfqId,
+    quoteNo,
+    rfqRevision,
+    rfqStatus,
+    drawingFileName,
+    partInfo,
+    dfmRisks,
+    operations,
+    rateOverrides,
+    auditLog,
+    currency,
+    rfqQty,
+    materialRatePerKg,
+    scrapAllowancePct,
+    outsourceCostPerPc,
+    toolingCostPerPc,
+    packagingPerPc,
+    marginPct,
+    materialLeadDays,
+    outsourceDays,
+    fixtureCost,
+    dieCost,
+    gaugeCost,
+    ppapFee,
+    nreMode,
+    taxPct,
+    hsnCode,
+    incoterm,
+    paymentTerms,
+  ]);
 
   async function refreshSavedRfqs() {
     try {
@@ -392,10 +523,16 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     setDrawingFileName('');
     setDfmRisks([]);
     setOperations([]);
+    setAuditLog([]);
     setActiveRfqId(null);
     setRfqRevision(0);
     setRfqStatus('draft');
     setHasQuote(false);
+    try {
+      localStorage.removeItem(draftStorageKey);
+    } catch {
+      // ignore
+    }
   }
 
   function getHourlyRate(op: RfqOperationEstimate): { rate: number; machine: MfgMachine | null } {
@@ -558,6 +695,15 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     try {
       const nextRev = asNewRevision ? rfqRevision + 1 : rfqRevision;
       const statusToSave = forcedStatus || rfqStatus;
+      const nextAudit = [
+        ...auditLog,
+        {
+          at: new Date().toISOString(),
+          action: asNewRevision ? `Created Rev ${nextRev}` : activeRfqId ? `Updated Rev ${nextRev}` : 'Saved Quote',
+          status: statusToSave,
+          note: `${rfqQty} pcs · Unit ${fmtMoney(activeBreakdown.unitPrice)} · Grand ${fmtMoney(activeBreakdown.grandTotal)}`,
+        },
+      ].slice(-30);
       const saved = await saveMfgRfq({
         id: asNewRevision ? null : activeRfqId,
         company_key: companyKey,
@@ -582,6 +728,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
           dfmRisks,
           operations,
           rateOverrides,
+          auditLog: nextAudit,
           materialRatePerKg,
           scrapAllowancePct,
           outsourceCostPerPc,
@@ -604,6 +751,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       setActiveRfqId(saved.id);
       setRfqRevision(saved.revision);
       setRfqStatus(saved.status);
+      setAuditLog(nextAudit);
       await refreshSavedRfqs();
       onToast(
         asNewRevision
@@ -632,6 +780,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     if (Array.isArray(p.dfmRisks)) setDfmRisks(p.dfmRisks);
     if (Array.isArray(p.operations)) setOperations(p.operations);
     setRateOverrides(p.rateOverrides || {});
+    setAuditLog(Array.isArray(p.auditLog) ? p.auditLog : []);
     if (p.materialRatePerKg != null) setMaterialRatePerKg(Number(p.materialRatePerKg));
     if (p.scrapAllowancePct != null) setScrapAllowancePct(Number(p.scrapAllowancePct));
     if (p.outsourceCostPerPc != null) setOutsourceCostPerPc(Number(p.outsourceCostPerPc));
@@ -852,15 +1001,25 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       onError('Add at least one machining operation before converting to PO.');
       return;
     }
+    if (!partInfo.customerName.trim() || !partInfo.partNo.trim()) {
+      onError('Please enter Customer Name and Part No. before converting to a PO.');
+      return;
+    }
+    if (rfqStatus === 'draft') {
+      const proceed = window.confirm(
+        `${quoteNo} is still in Draft status (not marked Sent to customer yet). Convert directly to a Confirmed PO and mark as Won?`
+      );
+      if (!proceed) return;
+    }
     setConvertingPo(true);
     try {
       const poNumber = quoteNo.replace(/^RFQ/i, 'PO');
       await confirmPurchaseOrderAndSchedule({
         companyKey,
         poNumber,
-        customerName: partInfo.customerName || 'Customer',
-        partNo: partInfo.partNo || 'PART-NEW',
-        partName: partInfo.partName || 'CNC Machined Component',
+        customerName: partInfo.customerName.trim(),
+        partNo: partInfo.partNo.trim(),
+        partName: partInfo.partName.trim() || partInfo.partNo.trim(),
         quantity: rfqQty,
         materialSpec: partInfo.material || 'SAE 1035',
         materialLeadDays,
@@ -2013,8 +2172,16 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                             {rec.part_no} · {rec.part_name || 'CNC Part'}
                           </div>
                           <div className="truncate text-[11px] text-[#6B7280]">
-                            {rec.customer_name || 'No customer'} · {rec.rfq_qty} pcs · {cSym}
-                            {Number(rec.unit_price || 0).toLocaleString('en-IN')}/pc
+                            {rec.customer_name || 'No customer'} · {rec.rfq_qty} pcs
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+                            <span className="font-bold text-[#C26D3A]">
+                              Unit: {cSym}{Number(rec.unit_price || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}/pc
+                            </span>
+                            <span className="text-[#4B5563]">
+                              Grand Total: <strong>{cSym}{Number(rec.total_price || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}</strong>
+                              {Number(rec.nre_total || 0) > 0 ? ` (incl. NRE & tax)` : ` (incl. tax)`}
+                            </span>
                           </div>
                         </div>
 
@@ -2029,6 +2196,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                           <button
                             type="button"
                             onClick={async () => {
+                              const ok = window.confirm(
+                                `Permanently delete ${rec.quote_no} Rev ${rec.revision} (${rec.part_no || rec.part_name || 'RFQ'})?`
+                              );
+                              if (!ok) return;
                               try {
                                 await deleteMfgRfq(rec.id);
                                 if (rec.id === activeRfqId) setActiveRfqId(null);

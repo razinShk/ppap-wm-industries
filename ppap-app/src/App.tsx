@@ -252,7 +252,41 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  const [activeTab, setActiveTab] = useState<'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin'>('drawing');
+  type AppTabId = 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+  const VALID_TABS: ReadonlySet<string> = new Set([
+    'rfq_quote', 'factory_os', 'auto_ppap', 'pfd_lab', 'drawing', 'pfd', 'pfmea_cp', 'package', 'kb', 'compare', 'admin',
+  ]);
+  const [activeTab, setActiveTab] = useState<AppTabId>(() => {
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (VALID_TABS.has(hash)) return hash as AppTabId;
+      const saved = localStorage.getItem('wm_ppap_active_tab_v1') || '';
+      if (VALID_TABS.has(saved)) return saved as AppTabId;
+    } catch {
+      // ignore
+    }
+    return 'drawing';
+  });
+
+  useEffect(() => {
+    try {
+      if (window.location.hash !== `#${activeTab}`) {
+        window.history.replaceState(null, '', `#${activeTab}`);
+      }
+      localStorage.setItem('wm_ppap_active_tab_v1', activeTab);
+    } catch {
+      // ignore
+    }
+  }, [activeTab]);
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const hash = window.location.hash.replace(/^#\/?/, '').trim();
+      if (VALID_TABS.has(hash)) setActiveTab(hash as AppTabId);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
   const { user: clerkUser } = useUser();
   const userEmail = clerkUser?.primaryEmailAddress?.emailAddress || '';
   const isAdmin = isAdminEmail(userEmail);
@@ -2584,6 +2618,7 @@ export default function App() {
               plantSettings?.supplier_name ||
               (isWmProfile ? 'WM Industries' : companyKey.replace(/^user:/, ''))
             }
+            currentUserName={clerkUser?.fullName || clerkUser?.firstName || ''}
             activeHeader={header}
             activePfdSteps={processSteps}
             activeControlPlanRows={controlPlanRows}

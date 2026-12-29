@@ -31,12 +31,14 @@ import {
   applyWhatIfTimetable,
   confirmPurchaseOrderAndSchedule,
   deleteMfgMachine,
+  deletePurchaseOrder,
   fetchFactoryOsState,
   logWorkerTimeAndCalibrate,
   rerouteScheduleSlot,
   seedStarterMachines,
   simulateOrderAtp,
   simulateWhatIfTimetable,
+  updatePurchaseOrder,
   updateScheduleSlotStatus,
   type FactoryOsState,
   type MfgPurchaseOrder,
@@ -47,6 +49,7 @@ import {
 interface Props {
   companyKey: string;
   companyName: string;
+  currentUserName?: string;
   activeHeader: DrawingHeader;
   activePfdSteps: ProcessFlowStep[];
   activeControlPlanRows: ControlPlanRow[];
@@ -76,9 +79,16 @@ function formatTimer(sec: number): string {
   return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
+function formatSlotDuration(hours: number): string {
+  if (!Number.isFinite(hours) || hours <= 0) return '15m';
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
+  return `${+hours.toFixed(1)}h`;
+}
+
 export const FactoryOsPanel: React.FC<Props> = ({
   companyKey,
   companyName,
+  currentUserName,
   activeHeader,
   activePfdSteps,
   activeControlPlanRows,
@@ -104,17 +114,18 @@ export const FactoryOsPanel: React.FC<Props> = ({
   const [copilotResult, setCopilotResult] = useState<TimetableCopilotResult | null>(null);
   const [whatIfImpact, setWhatIfImpact] = useState<WhatIfImpactResult | null>(null);
 
-  // PO + ATP Simulator form state
+  // PO + ATP Simulator form state (no hardcoded customer or part defaults)
   const [poNumber, setPoNumber] = useState(`PO-${new Date().getFullYear().toString().slice(-2)}${Math.floor(1000 + Math.random() * 9000)}`);
-  const [customerName, setCustomerName] = useState(activeHeader.customerName || 'Customer');
-  const [partNo, setPartNo] = useState(activeHeader.partNo || '84101200');
-  const [partName, setPartName] = useState(activeHeader.partName || 'BASE EYE Ø197 x Ø265 x Ø65 (MC)');
-  const [quantity, setQuantity] = useState(150);
-  const [materialSpec, setMaterialSpec] = useState(activeHeader.material || 'SAE 1035 Forging');
+  const [customerName, setCustomerName] = useState(activeHeader.customerName || '');
+  const [partNo, setPartNo] = useState(activeHeader.partNo || '');
+  const [partName, setPartName] = useState(activeHeader.partName || '');
+  const [quantity, setQuantity] = useState(100);
+  const [materialSpec, setMaterialSpec] = useState(activeHeader.material || '');
   const [materialLeadDays, setMaterialLeadDays] = useState(2);
   const [outsourceDays, setOutsourceDays] = useState(0);
   const [priority, setPriority] = useState<MfgPurchaseOrder['priority']>('normal');
   const [useAiFastestRouting, setUseAiFastestRouting] = useState(true);
+  const [poFormError, setPoFormError] = useState<string | null>(null);
   const [plannedOps, setPlannedOps] = useState<PlannedOperationInput[]>(() => {
     const mfg = activePfdSteps.filter((s) => {
       const low = s.operation.toLowerCase();
@@ -145,20 +156,20 @@ export const FactoryOsPanel: React.FC<Props> = ({
     hourly_rate: 850,
   });
 
-  // Shop-Floor Worker Station state
+  // Shop-Floor Worker Station state (no hardcoded operator, qty, or CTQ defaults)
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
-  const [workerName, setWorkerName] = useState('Rakesh K.');
+  const [workerName, setWorkerName] = useState(currentUserName || '');
   const [timerMode, setTimerMode] = useState<'idle' | 'setup' | 'running' | 'paused'>('idle');
   const [setupSecs, setSetupSecs] = useState(0);
   const [runSecs, setRunSecs] = useState(0);
   const [downtimeSecs, setDowntimeSecs] = useState(0);
   const [workerExpSetup, setWorkerExpSetup] = useState(30);
   const [workerExpCycle, setWorkerExpCycle] = useState(6.0);
-  const [goodQty, setGoodQty] = useState(25);
+  const [goodQty, setGoodQty] = useState(0);
   const [scrapQty, setScrapQty] = useState(0);
   const [downtimeReason, setDowntimeReason] = useState('');
   const [workerNotes, setWorkerNotes] = useState('');
-  const [ctqReading, setCtqReading] = useState('65.14');
+  const [ctqReading, setCtqReading] = useState('');
   const [ctqPassCount, setCtqPassCount] = useState(0);
   const [qaAlertSent, setQaAlertSent] = useState(false);
 
@@ -292,11 +303,35 @@ export const FactoryOsPanel: React.FC<Props> = ({
   const activeSlot = state.scheduleSlots.find((s) => s.id === selectedSlotId) || null;
   const activeSlotWo = activeSlot ? state.workOrders.find((w) => w.id === activeSlot.work_order_id) : null;
   const activeSlotMachine = activeSlot ? state.machines.find((m) => m.id === activeSlot.machine_id) : null;
-  const ctqCheckRow = activeControlPlanRows.find((r) => Boolean(r.specialChar)) || activeControlPlanRows[0] || null;
+  const cpMatchesActivePart = Boolean(
+    activeHeader.partNo &&
+      activeSlotWo?.part_no &&
+      activeHeader.partNo.trim().toLowerCase() === activeSlotWo.part_no.trim().toLowerCase()
+  );
+  const ctqCheckRow = cpMatchesActivePart
+    ? activeControlPlanRows.find((r) => Boolean(r.specialChar)) || activeControlPlanRows[0] || null
+    : null;
 
   async function handleConfirmPo() {
-    if (!poNumber.trim() || !customerName.trim() || !partNo.trim()) {
-      onError('Please enter PO Number, Customer Name, and Part No.');
+    setPoFormError(null);
+    const missing: string[] = [];
+    if (!poNumber.trim()) missing.push('PO Number');
+    if (!customerName.trim()) missing.push('Customer Name');
+    if (!partNo.trim()) missing.push('Part No.');
+    if (plannedOps.length === 0) missing.push('at least 1 Machining Operation');
+    if (missing.length > 0) {
+      const msg = `Please enter: ${missing.join(', ')}.`;
+      setPoFormError(msg);
+      onError(msg);
+      return;
+    }
+    const dupExists = state.purchaseOrders.some(
+      (p) => p.po_number.trim().toLowerCase() === poNumber.trim().toLowerCase()
+    );
+    if (dupExists) {
+      const msg = `PO number "${poNumber.trim()}" already exists. Please use a unique PO number.`;
+      setPoFormError(msg);
+      onError(msg);
       return;
     }
     setSaving(true);
@@ -317,10 +352,40 @@ export const FactoryOsPanel: React.FC<Props> = ({
       });
       onToast(`PO ${poNumber} confirmed & machine slots locked! Promised ship date: ${formatDateShort(simulation.estimatedShipDate)}`);
       setPoNumber(`PO-${new Date().getFullYear().toString().slice(-2)}${Math.floor(1000 + Math.random() * 9000)}`);
+      setPoFormError(null);
       await refresh();
       setSubTab('command');
     } catch (err: any) {
-      onError(err?.message || 'Failed to confirm PO');
+      const msg = err?.message || 'Failed to confirm PO';
+      setPoFormError(msg);
+      onError(msg);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleUpdatePoStatus(poId: string, status: MfgPurchaseOrder['status']) {
+    try {
+      await updatePurchaseOrder(poId, { status });
+      await refresh();
+      onToast(`PO status updated to ${status.replace('_', ' ')}`);
+    } catch (err: any) {
+      onError(err?.message || 'Failed to update PO status');
+    }
+  }
+
+  async function handleDeletePo(po: MfgPurchaseOrder) {
+    const ok = window.confirm(
+      `Delete ${po.po_number} (${po.part_no || po.customer_name}) and all its Work Orders & Machine Schedule Slots? This cannot be undone.`
+    );
+    if (!ok) return;
+    setSaving(true);
+    try {
+      await deletePurchaseOrder(po.id);
+      await refresh();
+      onToast(`Deleted ${po.po_number} and freed its machine slots.`);
+    } catch (err: any) {
+      onError(err?.message || 'Failed to delete PO');
     } finally {
       setSaving(false);
     }
@@ -459,6 +524,19 @@ export const FactoryOsPanel: React.FC<Props> = ({
 
   async function handleLogWorkerTime(markCompleted: boolean) {
     if (!activeSlot) return;
+    const batchLimit = activeSlotWo?.batch_qty || 1;
+    if (markCompleted && setupSecs === 0 && runSecs === 0) {
+      onError('Start Setup or Run Production timer before completing a batch.');
+      return;
+    }
+    if (goodQty + scrapQty > batchLimit) {
+      onError(`Good (${goodQty}) + Scrap (${scrapQty}) cannot exceed batch quantity (${batchLimit}).`);
+      return;
+    }
+    if (markCompleted && goodQty + scrapQty === 0) {
+      onError('Enter at least 1 Good or Scrap piece before completing the batch.');
+      return;
+    }
     setSaving(true);
     try {
       const actualSetupMins = setupSecs > 0 ? +(setupSecs / 60).toFixed(1) : workerExpSetup;
@@ -486,6 +564,8 @@ export const FactoryOsPanel: React.FC<Props> = ({
       setSetupSecs(0);
       setRunSecs(0);
       setDowntimeSecs(0);
+      setGoodQty(0);
+      setScrapQty(0);
       setCtqReading('');
       await refresh();
       onToast(
@@ -743,32 +823,67 @@ export const FactoryOsPanel: React.FC<Props> = ({
                                 </button>
                               ) : (
                                 <>
-                                  {mSlots.map((slot) => {
-                                    const sMs = Math.max(day0Ms, new Date(slot.planned_start).getTime());
-                                    const eMs = Math.min(day0Ms + windowMs, new Date(slot.planned_end).getTime());
-                                    if (eMs <= day0Ms || sMs >= day0Ms + windowMs) return null;
-                                    const leftPct = ((sMs - day0Ms) / windowMs) * 100;
-                                    const widthPct = Math.max(8, ((eMs - sMs) / windowMs) * 100);
-                                    const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
-                                    const hrs = Math.round((new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / 3600000);
-                                    return (
-                                      <button
-                                        key={slot.id}
-                                        type="button"
-                                        onClick={() => {
-                                          setSelectedSlotId(slot.id);
-                                          setSubTab('worker');
-                                        }}
-                                        style={{ left: `${leftPct}%`, width: `${Math.min(100 - leftPct, widthPct)}%` }}
-                                        className="absolute top-1.5 bottom-1.5 flex items-center truncate rounded-lg border border-amber-300/80 bg-gradient-to-r from-[#D97706]/85 to-[#C26D3A]/90 px-2.5 text-[11px] font-semibold text-white shadow-xs transition hover:brightness-105"
-                                        title={`${wo?.wo_number || 'WO'} · Op ${slot.op_no} ${slot.operation_name} (${hrs}h) — Click to open Worker Timer`}
-                                      >
-                                        <span className="truncate">
-                                          {wo?.part_no || 'Job'} · Op {slot.op_no} ({hrs}h)
-                                        </span>
-                                      </button>
-                                    );
-                                  })}
+                                  {(() => {
+                                    // Assign non-overlapping sub-lanes when two bars share the same machine window
+                                    const positioned = mSlots
+                                      .map((slot) => {
+                                        const sMs = Math.max(day0Ms, new Date(slot.planned_start).getTime());
+                                        const eMs = Math.min(day0Ms + windowMs, new Date(slot.planned_end).getTime());
+                                        if (eMs <= day0Ms || sMs >= day0Ms + windowMs) return null;
+                                        const leftPct = ((sMs - day0Ms) / windowMs) * 100;
+                                        const widthPct = Math.max(9, ((eMs - sMs) / windowMs) * 100);
+                                        const rawHrs = Math.max(
+                                          0.1,
+                                          (new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / 3600000
+                                        );
+                                        return { slot, leftPct, widthPct: Math.min(100 - leftPct, widthPct), rawHrs };
+                                      })
+                                      .filter(Boolean) as Array<{ slot: typeof mSlots[number]; leftPct: number; widthPct: number; rawHrs: number }>;
+
+                                    const laneEnds: number[] = [];
+                                    const withLanes = positioned.map((item) => {
+                                      let lane = laneEnds.findIndex((endPct) => endPct <= item.leftPct + 0.5);
+                                      if (lane === -1) {
+                                        lane = laneEnds.length;
+                                        laneEnds.push(item.leftPct + item.widthPct);
+                                      } else {
+                                        laneEnds[lane] = item.leftPct + item.widthPct;
+                                      }
+                                      return { ...item, lane };
+                                    });
+                                    const totalLanes = Math.max(1, laneEnds.length);
+
+                                    return withLanes.map(({ slot, leftPct, widthPct, rawHrs, lane }) => {
+                                      const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
+                                      const durLabel = formatSlotDuration(rawHrs);
+                                      const topPct = totalLanes === 1 ? 12 : (lane / totalLanes) * 100 + 4;
+                                      const heightPct = totalLanes === 1 ? 76 : 100 / totalLanes - 8;
+                                      return (
+                                        <button
+                                          key={slot.id}
+                                          type="button"
+                                          onClick={() => {
+                                            setSelectedSlotId(slot.id);
+                                            setGoodQty(0);
+                                            setScrapQty(0);
+                                            setSubTab('worker');
+                                          }}
+                                          style={{
+                                            left: `${leftPct}%`,
+                                            width: `${widthPct}%`,
+                                            top: `${topPct}%`,
+                                            height: `${heightPct}%`,
+                                          }}
+                                          className="absolute flex items-center truncate rounded-lg border border-amber-300/80 bg-gradient-to-r from-[#D97706]/90 to-[#C26D3A]/95 px-2 text-[10px] font-semibold text-white shadow-xs transition hover:z-20 hover:brightness-105"
+                                          title={`${wo?.wo_number || 'WO'} · Op ${slot.op_no} ${slot.operation_name} (${durLabel}) — Click to open Worker Timer`}
+                                        >
+                                          <span className="truncate">
+                                            {wo?.part_no || 'Job'} · Op {slot.op_no} ({durLabel})
+                                          </span>
+                                        </button>
+                                      );
+                                    });
+                                  })()}
                                   {idleHrs >= 8 && (
                                     <span className="pointer-events-none absolute top-1 right-2 rounded-full bg-emerald-100/90 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
                                       +{idleHrs}h Idle
@@ -1226,6 +1341,13 @@ export const FactoryOsPanel: React.FC<Props> = ({
                   </div>
                 </div>
 
+                {poFormError && (
+                  <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                    <span>{poFormError}</span>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   disabled={saving || state.machines.length === 0}
@@ -1254,6 +1376,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         <th className="py-2 px-2">Qty</th>
                         <th className="py-2 px-2">Promised Ship Date</th>
                         <th className="py-2 px-2">Status</th>
+                        <th className="py-2 px-2 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -1269,9 +1392,30 @@ export const FactoryOsPanel: React.FC<Props> = ({
                             {po.promised_ship_date || '—'}
                           </td>
                           <td className="py-2 px-2">
-                            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-amber-900">
-                              {po.status.replace('_', ' ')}
-                            </span>
+                            <select
+                              value={po.status}
+                              onChange={(e) =>
+                                void handleUpdatePoStatus(po.id, e.target.value as MfgPurchaseOrder['status'])
+                              }
+                              className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-amber-900"
+                            >
+                              <option value="scheduled">Scheduled</option>
+                              <option value="in_production">In Production</option>
+                              <option value="completed">Completed</option>
+                              <option value="dispatched">Dispatched</option>
+                            </select>
+                          </td>
+                          <td className="py-2 px-2 text-right">
+                            <button
+                              type="button"
+                              disabled={saving}
+                              onClick={() => void handleDeletePo(po)}
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50 disabled:opacity-40"
+                              title="Delete PO and free machine slots"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </button>
                           </td>
                         </tr>
                       ))}
@@ -1325,6 +1469,12 @@ export const FactoryOsPanel: React.FC<Props> = ({
                           onChange={(e) => {
                             const nextId = e.target.value;
                             setSelectedSlotId(nextId);
+                            setGoodQty(0);
+                            setScrapQty(0);
+                            setSetupSecs(0);
+                            setRunSecs(0);
+                            setDowntimeSecs(0);
+                            setTimerMode('idle');
                             const nextSlot = state.scheduleSlots.find((s) => s.id === nextId);
                             if (nextSlot) {
                               setWorkerExpSetup(Number(nextSlot.est_setup_mins) || 25);
@@ -1443,13 +1593,37 @@ export const FactoryOsPanel: React.FC<Props> = ({
 
                       <button
                         type="button"
-                        disabled={!activeSlot || saving}
+                        disabled={
+                          !activeSlot ||
+                          saving ||
+                          (setupSecs === 0 && runSecs === 0) ||
+                          goodQty + scrapQty === 0 ||
+                          goodQty + scrapQty > batchTarget
+                        }
                         onClick={() => void handleLogWorkerTime(true)}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-stone-300/80 bg-stone-500/85 px-3 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-stone-700 active:scale-[0.98] disabled:opacity-40"
+                        title={
+                          setupSecs === 0 && runSecs === 0
+                            ? 'Press Start Setup or Run Production first'
+                            : goodQty + scrapQty === 0
+                              ? 'Enter Good or Scrap pcs first'
+                              : goodQty + scrapQty > batchTarget
+                                ? `Good + Scrap cannot exceed batch qty (${batchTarget})`
+                                : 'Complete batch & calibrate benchmarks'
+                        }
+                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-stone-300/80 bg-stone-500/85 px-3 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-stone-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
                       >
                         {saving ? 'Saving…' : 'Complete Batch'}
                       </button>
                     </div>
+                    {(setupSecs === 0 && runSecs === 0) || goodQty + scrapQty === 0 || goodQty + scrapQty > batchTarget ? (
+                      <p className="mt-2 text-center text-[10px] font-medium text-[#78716C]">
+                        {setupSecs === 0 && runSecs === 0
+                          ? 'Press Start Setup or Run Production to unlock Complete Batch.'
+                          : goodQty + scrapQty > batchTarget
+                            ? `Good (${goodQty}) + Scrap (${scrapQty}) exceeds PO batch qty (${batchTarget}).`
+                            : 'Log at least 1 Good or Scrap piece to complete batch.'}
+                      </p>
+                    ) : null}
                   </div>
 
                   {/* RIGHT CARD: Worker Time Input & Calibration Sliders + Steppers */}
@@ -1547,7 +1721,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       <div>
                         <div className="mb-1 flex items-center justify-between">
                           <span className="font-semibold text-[#1C1917]">
-                            Good Pcs: <strong className="text-emerald-700 tabular-nums">{goodQty} / {batchTarget}</strong>
+                            Good Pcs: <strong className="text-emerald-700 tabular-nums">{goodQty} / {Math.max(0, batchTarget - scrapQty)}</strong>
                           </span>
                           <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
                             <button
@@ -1562,7 +1736,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setGoodQty((v) => Math.min(batchTarget, v + 1))}
+                              onClick={() => setGoodQty((v) => Math.min(Math.max(0, batchTarget - scrapQty), v + 1))}
                               className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
                             >
                               +
@@ -1572,10 +1746,10 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         <input
                           type="range"
                           min={0}
-                          max={batchTarget}
+                          max={Math.max(0, batchTarget - scrapQty)}
                           step={1}
-                          value={Math.min(goodQty, batchTarget)}
-                          onChange={(e) => setGoodQty(Number(e.target.value))}
+                          value={Math.min(goodQty, Math.max(0, batchTarget - scrapQty))}
+                          onChange={(e) => setGoodQty(Math.min(Math.max(0, batchTarget - scrapQty), Number(e.target.value)))}
                           className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-emerald-600"
                         />
                       </div>
@@ -1584,7 +1758,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       <div>
                         <div className="mb-1 flex items-center justify-between">
                           <span className="font-semibold text-[#1C1917]">
-                            Scrap: <strong className="text-rose-700 tabular-nums">{scrapQty}</strong>
+                            Scrap: <strong className="text-rose-700 tabular-nums">{scrapQty} / {Math.max(0, batchTarget - goodQty)}</strong>
                           </span>
                           <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
                             <button
@@ -1599,7 +1773,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setScrapQty((v) => Math.min(50, v + 1))}
+                              onClick={() => setScrapQty((v) => Math.min(Math.max(0, batchTarget - goodQty), v + 1))}
                               className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
                             >
                               +
@@ -1609,10 +1783,10 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         <input
                           type="range"
                           min={0}
-                          max={25}
+                          max={Math.max(0, batchTarget - goodQty)}
                           step={1}
-                          value={Math.min(scrapQty, 25)}
-                          onChange={(e) => setScrapQty(Number(e.target.value))}
+                          value={Math.min(scrapQty, Math.max(0, batchTarget - goodQty))}
+                          onChange={(e) => setScrapQty(Math.min(Math.max(0, batchTarget - goodQty), Number(e.target.value)))}
                           className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-rose-600"
                         />
                       </div>
@@ -1651,7 +1825,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-3 px-5 py-3.5`}>
                   <div className="flex min-w-0 items-center gap-3">
                     <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-white text-xs font-bold text-[#1C1917] shadow-2xs">
-                      {ctqCheckRow?.balloonNo || '3'}
+                      {ctqCheckRow?.balloonNo || '—'}
                     </div>
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-[#1C1917]">
@@ -1665,7 +1839,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       <div className="truncate text-xs text-[#78716C]">
                         {ctqCheckRow
                           ? `${ctqCheckRow.productChar} ${ctqCheckRow.specTolerance} (${ctqCheckRow.evaluationTechnique})`
-                          : 'Cross Bore Ø65.1 +0.1/0 (Bore Gauge)'}
+                          : `No Control Plan CTQ linked for ${activeSlotWo?.part_no || 'this part'} — enter actual reading to log`}
                       </div>
                     </div>
                   </div>
@@ -1674,7 +1848,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                     <input
                       value={ctqReading}
                       onChange={(e) => setCtqReading(e.target.value)}
-                      placeholder="65.14"
+                      placeholder="Reading"
                       className="w-24 rounded-xl border border-stone-200/90 bg-white/90 px-3 py-2 text-center font-mono text-sm font-bold text-[#1C1917] tabular-nums shadow-inner outline-none focus:border-emerald-500"
                     />
                     <button

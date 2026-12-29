@@ -165,27 +165,31 @@ export const AdminDashboardPanel: React.FC = () => {
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase text-slate-400">Approved / Users</div>
           <div className="mt-0.5 text-lg font-bold text-slate-900">
-            {(data?.users || []).filter((u) => u.approved).length} / {data?.users.length ?? 0}
+            {loading && !data ? '…' : `${(data?.users || []).filter((u) => u.approved).length} / ${data?.users.length ?? 0}`}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase text-slate-400">Total Logins</div>
-          <div className="mt-0.5 text-lg font-bold text-blue-700">{data?.logins.length ?? 0}</div>
+          <div className="mt-0.5 text-lg font-bold text-blue-700">
+            {loading && !data ? '…' : data?.logins.length ?? 0}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase text-slate-400">Tracked App Time</div>
           <div className="mt-0.5 text-lg font-bold text-emerald-700">
-            {formatDuration(totalTrackedSeconds)}
+            {loading && !data ? '…' : formatDuration(totalTrackedSeconds)}
           </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase text-slate-400">AI Calls Logged</div>
-          <div className="mt-0.5 text-lg font-bold text-slate-900">{data?.aiLogs.length ?? 0}</div>
+          <div className="mt-0.5 text-lg font-bold text-slate-900">
+            {loading && !data ? '…' : data?.aiLogs.length ?? 0}
+          </div>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 shadow-2xs">
           <div className="text-[10px] font-semibold uppercase text-slate-400">PPAPs &amp; Reports</div>
           <div className="mt-0.5 text-lg font-bold text-slate-900">
-            {(data?.savedDrawings.length ?? 0) + (data?.generatedReports.length ?? 0)}
+            {loading && !data ? '…' : (data?.savedDrawings.length ?? 0) + (data?.generatedReports.length ?? 0)}
           </div>
         </div>
       </div>
@@ -302,12 +306,16 @@ export const AdminDashboardPanel: React.FC = () => {
                   </thead>
                   <tbody>
                     {(data?.logins || []).map((ev) => {
-                      const durSec = Math.max(
+                      const rawDurSec = Math.max(
                         0,
                         Math.round(
                           (new Date(ev.last_active_at).getTime() - new Date(ev.login_at).getTime()) / 1000
                         )
                       );
+                      // Cap runaway background-tab sessions at 8h so overnight open tabs don't skew telemetry
+                      const MAX_SESSION_SEC = 8 * 3600;
+                      const isCapped = rawDurSec > MAX_SESSION_SEC;
+                      const durSec = Math.min(rawDurSec, MAX_SESSION_SEC);
                       return (
                         <tr key={ev.id} className="border-t border-slate-100 hover:bg-slate-50">
                           <td className="px-3 py-2">
@@ -320,8 +328,11 @@ export const AdminDashboardPanel: React.FC = () => {
                           <td className="px-3 py-2 text-[11px] text-slate-600">
                             {formatDateTime(ev.last_active_at)}
                           </td>
-                          <td className="px-3 py-2 font-mono text-[11px] font-semibold text-blue-700">
-                            {formatDuration(durSec)}
+                          <td
+                            className="px-3 py-2 font-mono text-[11px] font-semibold text-blue-700"
+                            title={isCapped ? `Raw tab open time: ${formatDuration(rawDurSec)} (capped at 8h idle)` : undefined}
+                          >
+                            {formatDuration(durSec)}{isCapped ? '+' : ''}
                           </td>
                           <td className="px-3 py-2">
                             <span

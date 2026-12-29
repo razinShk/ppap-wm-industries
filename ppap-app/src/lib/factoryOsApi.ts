@@ -489,13 +489,30 @@ export async function confirmPurchaseOrderAndSchedule(opts: {
   simulation: OrderAtpSimulation;
 }): Promise<{ po: MfgPurchaseOrder; wo: MfgWorkOrder }> {
   const key = opts.companyKey || WM_COMPANY_KEY;
+  const cleanPo = opts.poNumber.trim();
+  if (!cleanPo) throw new Error('PO Number is required.');
+  if (!opts.customerName.trim()) throw new Error('Customer Name is required.');
+  if (!opts.partNo.trim()) throw new Error('Part Number is required.');
+
+  // Guard against duplicate PO numbers (including accidental double-click / retries)
+  const { data: dupRows, error: dupErr } = await supabase
+    .from('mfg_purchase_orders')
+    .select('id, po_number')
+    .eq('company_key', key)
+    .ilike('po_number', cleanPo)
+    .limit(1);
+  if (dupErr) throw dupErr;
+  if (dupRows && dupRows.length > 0) {
+    throw new Error(`PO number "${cleanPo}" already exists. Use a unique PO number or edit the existing PO.`);
+  }
+
   const promisedIso = opts.simulation.estimatedShipDate.toISOString().slice(0, 10);
 
   const { data: poData, error: poErr } = await supabase
     .from('mfg_purchase_orders')
     .insert({
       company_key: key,
-      po_number: opts.poNumber,
+      po_number: cleanPo,
       customer_name: opts.customerName,
       part_no: opts.partNo,
       part_name: opts.partName,
@@ -551,6 +568,41 @@ export async function confirmPurchaseOrderAndSchedule(opts: {
   }
 
   return { po: poData as MfgPurchaseOrder, wo: woData as MfgWorkOrder };
+}
+
+export async function updatePurchaseOrder(
+  poId: string,
+  patch: Partial<Pick<MfgPurchaseOrder, 'status' | 'priority' | 'quantity' | 'promised_ship_date' | 'customer_name'>>
+): Promise<void> {
+  const { error } = await supabase
+    .from('mfg_purchase_orders')
+    .update(patch)
+    .eq('id', poId);
+  if (error) throw error;
+}
+
+export async function deletePurchaseOrder(poId: string): Promise<void> {
+  const { data: wos } = await supabase
+    .from('mfg_work_orders')
+    .select('id')
+    .eq('po_id', poId);
+  const woIds = (wos || []).map((w: any) => w.id);
+
+  if (woIds.length > 0) {
+    const { data: slots } = await supabase
+      .from('mfg_schedule_slots')
+      .select('id')
+      .in('work_order_id', woIds);
+    const slotIds = (slots || []).map((s: any) => s.id);
+    if (slotIds.length > 0) {
+      await supabase.from('mfg_worker_time_logs').delete().in('schedule_slot_id', slotIds);
+      await supabase.from('mfg_schedule_slots').delete().in('id', slotIds);
+    }
+    await supabase.from('mfg_work_orders').delete().in('id', woIds);
+  }
+
+  const { error } = await supabase.from('mfg_purchase_orders').delete().eq('id', poId);
+  if (error) throw error;
 }
 
 export async function updateScheduleSlotStatus(
