@@ -102,6 +102,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const [rightPanelOpen, setRightPanelOpen] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1280 : true
   );
+  const [queueTab, setQueueTab] = useState<'active' | 'completed'>('active');
 
   // Kiosk Mode (PIN-locked Shop-Floor Only Mode for shared tablets)
   const [kioskLocked, setKioskLocked] = useState(false);
@@ -156,6 +157,10 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const batchTarget = Math.max(1, activeSlotWo?.batch_qty || activePo?.quantity || 1);
   const queueSlots = useMemo(
     () => state.scheduleSlots.filter((s) => s.status !== 'completed'),
+    [state.scheduleSlots]
+  );
+  const completedSlots = useMemo(
+    () => state.scheduleSlots.filter((s) => s.status === 'completed'),
     [state.scheduleSlots]
   );
 
@@ -418,10 +423,25 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
       } catch {
         // ignore
       }
+
+      // Automatically advance to the next queued job after completing a batch
+      if (markCompleted) {
+        const nextSlot = queueSlots.find((s) => s.id !== activeSlot.id) || null;
+        if (nextSlot) {
+          onSelectSlotId(nextSlot.id);
+          setWorkerExpSetup(Number(nextSlot.est_setup_mins) || 25);
+          setWorkerExpCycle(Number(nextSlot.est_cycle_mins_per_pc) || 6);
+        } else {
+          onSelectSlotId('');
+        }
+      }
+
       await onRefresh();
       onToast(
         markCompleted
-          ? 'Batch completed & shop-floor benchmarks calibrated!'
+          ? queueSlots.some((s) => s.id !== activeSlot.id)
+            ? 'Batch completed & benchmarks calibrated! Loaded next job from Shift Queue.'
+            : 'Batch completed & benchmarks calibrated! All queued jobs are done.'
           : 'Shift progress & quality log saved!'
       );
     } catch (err: any) {
@@ -455,7 +475,9 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-[#1C1917]">My Shift Queue</h3>
-            <p className="text-[11px] text-[#78716C]">{queueSlots.length} active op(s)</p>
+            <p className="text-[11px] text-[#78716C]">
+              {queueSlots.length} to do · {completedSlots.length} done
+            </p>
           </div>
           <button
             type="button"
@@ -467,7 +489,70 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           </button>
         </div>
 
-        {queueSlots.length === 0 ? (
+        {/* Active vs Completed Queue Toggle */}
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-stone-200/80 bg-[#FAF7F2] p-1 text-[11px] font-bold">
+          <button
+            type="button"
+            onClick={() => setQueueTab('active')}
+            className={`rounded-lg py-1 transition ${
+              queueTab === 'active' ? 'bg-white text-[#C26D3A] shadow-2xs' : 'text-[#78716C]'
+            }`}
+          >
+            To Do ({queueSlots.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setQueueTab('completed')}
+            className={`rounded-lg py-1 transition ${
+              queueTab === 'completed' ? 'bg-white text-emerald-700 shadow-2xs' : 'text-[#78716C]'
+            }`}
+          >
+            Completed ({completedSlots.length})
+          </button>
+        </div>
+
+        {queueTab === 'completed' ? (
+          completedSlots.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-stone-300 bg-white/60 p-5 text-center text-xs text-[#78716C]">
+              No completed batches yet.
+            </div>
+          ) : (
+            <div className="max-h-[54vh] space-y-2 overflow-y-auto pr-0.5">
+              {completedSlots.map((slot) => {
+                const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
+                const po = wo ? state.purchaseOrders.find((p) => p.id === wo.po_id) : null;
+                const mach = state.machines.find((m) => m.id === slot.machine_id);
+                const latestLog = state.workerLogs.find((l) => l.schedule_slot_id === slot.id);
+                return (
+                  <div
+                    key={slot.id}
+                    className="rounded-2xl border border-emerald-200/80 bg-emerald-50/60 p-3 text-left"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-bold text-[#1C1917]">
+                        {po?.po_number || wo?.wo_number || 'Job'} · Op {slot.op_no}
+                      </span>
+                      <span className="shrink-0 rounded-full bg-emerald-600 px-2 py-0.5 text-[10px] font-bold text-white">
+                        Done
+                      </span>
+                    </div>
+                    <div className="mt-1 truncate text-[11px] font-medium text-[#57534E]">
+                      {wo?.part_no || po?.part_no || ''} · {slot.operation_name}
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[10px] text-[#78716C]">
+                      <span>{mach?.machine_code || 'Machine'}</span>
+                      <span>
+                        {latestLog
+                          ? `${latestLog.good_qty} Good · ${latestLog.scrap_qty} Scrap`
+                          : `Qty ${wo?.batch_qty || po?.quantity || '—'}`}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )
+        ) : queueSlots.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-stone-300 bg-white/60 p-5 text-center text-xs text-[#78716C]">
             No queued jobs. Confirm a PO in &quot;New PO &amp; Ship Date&quot; first.
           </div>
@@ -778,6 +863,14 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                         className="rounded-xl bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-900 active:scale-95"
                       >
                         +10
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGoodQty(Math.max(0, batchTarget - scrapQty))}
+                        className="rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50 active:scale-95"
+                        title="Fill remaining batch quantity as Good"
+                      >
+                        All ({Math.max(0, batchTarget - scrapQty)})
                       </button>
                     </div>
                     <button

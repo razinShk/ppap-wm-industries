@@ -1219,8 +1219,8 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
         </div>
       </div>
 
-      {/* Main Scrollable Body */}
-      <div className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
+      {/* Main Body: single-screen locked on desktop (lg+) with independently scrollable columns */}
+      <div className={`min-h-0 flex-1 overflow-y-auto p-4 ${hasQuote && !analyzing ? 'lg:overflow-hidden lg:p-4' : 'md:p-6'}`}>
         {analyzing ? (
           <div className={`${GLASS_CARD} mx-auto flex max-w-xl flex-col items-center justify-center p-12 text-center`}>
             <div className="flex h-16 w-16 items-center justify-center rounded-3xl bg-[#C26D3A]/10 text-[#C26D3A]">
@@ -1314,9 +1314,9 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-4 lg:h-full lg:grid-cols-12">
             {/* LEFT COLUMN: Drawing Preview + Part Metadata + DFM Risks */}
-            <div className="space-y-4 lg:col-span-4">
+            <div className="space-y-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1 lg:col-span-4">
               {drawingPages.length > 0 && (
                 <div className={`${GLASS_CARD} overflow-hidden p-3`}>
                   <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-[#374151]">
@@ -1576,7 +1576,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
             </div>
 
             {/* CENTER COLUMN: Machining Operations + Costing + NRE + Commercial Terms */}
-            <div className="space-y-4 lg:col-span-4">
+            <div className="space-y-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1 lg:col-span-4">
               {/* Operations & Cycle Time Table */}
               <div className={`${GLASS_CARD} p-4`}>
                 <div className="mb-3 flex items-center justify-between">
@@ -1998,7 +1998,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
             </div>
 
             {/* RIGHT COLUMN: Live Quote Summary, Price Breaks, ATP Ship Date & Actions */}
-            <div className="space-y-4 lg:col-span-4">
+            <div className="space-y-4 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:pr-1 lg:col-span-4">
               {activeBreakdown && (
                 <>
                   {/* Hero Quote Card */}
