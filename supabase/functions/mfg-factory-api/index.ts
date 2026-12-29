@@ -353,7 +353,14 @@ Deno.serve(async (req: Request) => {
       const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
       if (body.machineId !== undefined) patch.machine_id = body.machineId || null;
       if (body.assignedWorker !== undefined) patch.assigned_worker = String(body.assignedWorker || "").trim();
+      if (body.workerInstructions !== undefined) patch.worker_instructions = String(body.workerInstructions || "").trim();
+      if (body.opNo !== undefined) patch.op_no = String(body.opNo || "").trim();
       if (body.operationName !== undefined) patch.operation_name = String(body.operationName || "").trim();
+      if (body.plannedStart !== undefined) patch.planned_start = body.plannedStart;
+      if (body.plannedEnd !== undefined) patch.planned_end = body.plannedEnd;
+      if (body.estSetupMins !== undefined) patch.est_setup_mins = Math.max(0, Number(body.estSetupMins) || 0);
+      if (body.estCycleMinsPerPc !== undefined) patch.est_cycle_mins_per_pc = Math.max(0.1, Number(body.estCycleMinsPerPc) || 1);
+      if (body.status !== undefined) patch.status = String(body.status || "scheduled");
       if (body.routingReason !== undefined) patch.routing_reason = String(body.routingReason || "");
       const { error } = await db
         .from("mfg_schedule_slots")

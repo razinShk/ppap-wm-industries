@@ -829,6 +829,21 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         </div>
       </div>
 
+      {/* Owner Instructions Banner (shown whenever owner wrote special instructions for this op) */}
+      {activeSlot?.worker_instructions && (
+        <div className="mb-3 flex items-start gap-2.5 rounded-2xl border border-amber-300/90 bg-amber-50/90 px-4 py-2.5 text-xs text-amber-950 shadow-2xs">
+          <ClipboardList className="mt-0.5 h-4 w-4 shrink-0 text-[#C26D3A]" />
+          <div>
+            <div className="text-[10px] font-bold uppercase tracking-wide text-[#A35629]">
+              Owner / Supervisor Instructions for Op {activeSlot.op_no}
+            </div>
+            <p className="mt-0.5 whitespace-pre-wrap leading-relaxed font-medium">
+              {activeSlot.worker_instructions}
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* QA Hold Alert Banner */}
       {qaHoldActive && (
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-900">

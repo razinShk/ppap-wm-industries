@@ -98,6 +98,7 @@ export interface MfgScheduleSlot {
   work_order_id: string;
   machine_id: string | null;
   assigned_worker?: string;
+  worker_instructions?: string;
   op_no: string;
   operation_name: string;
   est_setup_mins: number;
@@ -188,7 +189,14 @@ export async function assignScheduleSlot(opts: {
   slotId: string;
   machineId?: string | null;
   assignedWorker?: string;
+  workerInstructions?: string;
+  opNo?: string;
   operationName?: string;
+  plannedStart?: string;
+  plannedEnd?: string;
+  estSetupMins?: number;
+  estCycleMinsPerPc?: number;
+  status?: MfgScheduleSlot['status'];
   routingReason?: string;
 }): Promise<void> {
   await callMfgApi({ action: 'assign_slot', ...opts });

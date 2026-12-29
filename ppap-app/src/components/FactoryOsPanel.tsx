@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
 import { ShopFloorStation } from './ShopFloorStation';
+import { InteractiveTimetable } from './InteractiveTimetable';
 import {
   planTimetableCopilotAI,
   type TimetableCopilotAction,
@@ -66,12 +67,6 @@ const GLASS_CARD =
 
 function formatDateShort(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-}
-
-function formatSlotDuration(hours: number): string {
-  if (!Number.isFinite(hours) || hours <= 0) return '15m';
-  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))}m`;
-  return `${+hours.toFixed(1)}h`;
 }
 
 export const FactoryOsPanel: React.FC<Props> = ({
@@ -192,16 +187,6 @@ export const FactoryOsPanel: React.FC<Props> = ({
       }),
     [quantity, materialLeadDays, outsourceDays, plannedOps, state.machines, state.scheduleSlots, state.benchmarks, useAiFastestRouting, skipSundays]
   );
-
-  // 6-day Gantt window starting today
-  const ganttDays = useMemo(() => {
-    const start = new Date();
-    start.setHours(0, 0, 0, 0);
-    return Array.from({ length: 6 }, (_, i) => {
-      const d = new Date(start.getTime() + i * 86400 * 1000);
-      return d;
-    });
-  }, []);
 
   // Compute KPIs & AI Reroute Opportunity
   const kpis = useMemo(() => {
@@ -516,32 +501,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
             ].map((t) => {
               const Icon = t.icon;
               const active = subTab === t.id;
-              async function handleAddWorker(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
-      onError('Please enter Worker Name and Email.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await addMfgWorker({
-        worker_name: newWorker.worker_name.trim(),
-        email: newWorker.email.trim().toLowerCase(),
-        role: newWorker.role,
-        primary_machine_code: newWorker.primary_machine_code,
-        active: true,
-      });
-      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
-      await refresh();
-      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
-    } catch (err: any) {
-      onError(err?.message || 'Failed to add worker');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
+              return (
                 <button
                   key={t.id}
                   type="button"
@@ -622,309 +582,28 @@ export const FactoryOsPanel: React.FC<Props> = ({
             </div>
 
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              {/* 6-Day Finite-Capacity Machine Gantt */}
-              <div className={`${GLASS_CARD} p-5 lg:col-span-9`}>
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h2 className="text-sm font-bold text-[#1C1917]">Live Machine Capacity &amp; Idle Windows</h2>
-                    <p className="text-xs text-[#78716C]">
-                      Terracotta bars = scheduled POs · Glowing emerald = open idle capacity ready for new orders
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-stone-200 bg-white/80 px-3 py-1 text-[11px] font-semibold text-[#57534E]">
-                      <input
-                        type="checkbox"
-                        checked={skipSundays}
-                        onChange={(e) => setSkipSundays(e.target.checked)}
-                        className="h-3.5 w-3.5 accent-[#C26D3A]"
-                      />
-                      Skip Sundays &amp; PM
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setSubTab('po_atp')}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#C26D3A] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-[#A85A2B]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      New Customer PO
-                    </button>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto">
-                  <div className="min-w-[680px]">
-                    {/* Day Header */}
-                    <div className="mb-2 grid grid-cols-7 gap-2 border-b border-stone-200/80 pb-2 text-[11px] font-bold uppercase tracking-wider text-[#78716C]">
-                      <div>Machine</div>
-                      {ganttDays.map((d) => (
-                        <div key={d.toISOString()} className="text-center">
-                          {d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' })}
-                        </div>
-                      ))}
-                    </div>
-
-                    {/* Machine Rows */}
-                    <div className="space-y-2.5">
-                      {state.machines.map((m) => {
-                        const mSlots = state.scheduleSlots.filter(
-                          (s) => s.machine_id === m.id && s.status !== 'completed'
-                        );
-                        const day0Ms = ganttDays[0].getTime();
-                        const windowMs = 6 * 86400 * 1000;
-                        const busyHrs = mSlots.reduce((acc, s) => {
-                          const h = Math.max(0.5, (new Date(s.planned_end).getTime() - new Date(s.planned_start).getTime()) / 3600000);
-                          return acc + h;
-                        }, 0);
-                        const idleHrs = Math.max(0, Math.round(m.shift_hours_per_day * 6 - busyHrs));
-
-                        async function handleAddWorker(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
-      onError('Please enter Worker Name and Email.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await addMfgWorker({
-        worker_name: newWorker.worker_name.trim(),
-        email: newWorker.email.trim().toLowerCase(),
-        role: newWorker.role,
-        primary_machine_code: newWorker.primary_machine_code,
-        active: true,
-      });
-      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
-      await refresh();
-      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
-    } catch (err: any) {
-      onError(err?.message || 'Failed to add worker');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-                          <div key={m.id} className="grid grid-cols-7 items-center gap-2">
-                            <div className="pr-2">
-                              <div className="flex items-center justify-between gap-1">
-                                <span className="text-xs font-bold text-[#1C1917]">{m.machine_code}</span>
-                                {mSlots.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      runLocalWhatIf({
-                                        type: 'breakdown_ripple',
-                                        machineCode: m.machine_code,
-                                        hours: 4,
-                                        reason: `${m.machine_code} +4h breakdown simulation`,
-                                      })
-                                    }
-                                    title={`Simulate +4h breakdown ripple on ${m.machine_code}`}
-                                    className="rounded-md bg-rose-50 px-1.5 py-0.5 text-[9px] font-bold text-rose-700 hover:bg-rose-100"
-                                  >
-                                    +4h?
-                                  </button>
-                                )}
-                              </div>
-                              <div className="truncate text-[10px] text-[#78716C]">
-                                {m.machine_type} · {m.shift_hours_per_day}h/d
-                              </div>
-                            </div>
-
-                            <div className="relative col-span-6 h-12 overflow-hidden rounded-xl border border-stone-200/70 bg-[#FAF7F2]/90">
-                              {/* Vertical day dividers + Sunday tint */}
-                              <div className="pointer-events-none absolute inset-0 grid grid-cols-6">
-                                {ganttDays.map((d) => {
-                                  const isSun = skipSundays && d.getDay() === 0;
-                                  async function handleAddWorker(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
-      onError('Please enter Worker Name and Email.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await addMfgWorker({
-        worker_name: newWorker.worker_name.trim(),
-        email: newWorker.email.trim().toLowerCase(),
-        role: newWorker.role,
-        primary_machine_code: newWorker.primary_machine_code,
-        active: true,
-      });
-      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
-      await refresh();
-      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
-    } catch (err: any) {
-      onError(err?.message || 'Failed to add worker');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-                                    <div
-                                      key={d.toISOString()}
-                                      className={`border-r border-stone-200/50 last:border-none ${
-                                        isSun ? 'bg-stone-200/35' : ''
-                                      }`}
-                                    />
-                                  );
-                                })}
-                              </div>
-
-                              {/* Planned PM Maintenance Blackout Block (if next_pm_date falls in 6-day window) */}
-                              {m.next_pm_date && (() => {
-                                const pmMs = new Date(`${m.next_pm_date.slice(0, 10)}T08:00:00`).getTime();
-                                if (pmMs >= day0Ms && pmMs < day0Ms + windowMs) {
-                                  const pmLeft = ((pmMs - day0Ms) / windowMs) * 100;
-                                  async function handleAddWorker(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
-      onError('Please enter Worker Name and Email.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await addMfgWorker({
-        worker_name: newWorker.worker_name.trim(),
-        email: newWorker.email.trim().toLowerCase(),
-        role: newWorker.role,
-        primary_machine_code: newWorker.primary_machine_code,
-        active: true,
-      });
-      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
-      await refresh();
-      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
-    } catch (err: any) {
-      onError(err?.message || 'Failed to add worker');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-                                    <div
-                                      style={{ left: `${pmLeft}%`, width: '5.5%' }}
-                                      className="pointer-events-none absolute top-1.5 bottom-1.5 z-10 flex items-center justify-center rounded-md border border-stone-400/70 bg-stone-300/80 text-[9px] font-bold text-stone-700"
-                                      title={`Scheduled Preventive Maintenance (4h) on ${m.next_pm_date.slice(0, 10)}`}
-                                    >
-                                      PM
-                                    </div>
-                                  );
-                                }
-                                return null;
-                              })()}
-
-                              {mSlots.length === 0 ? (
-                                <button
-                                  type="button"
-                                  onClick={() => setSubTab('po_atp')}
-                                  className="absolute inset-1 flex items-center justify-center gap-1.5 rounded-lg border border-emerald-300/70 bg-emerald-500/12 text-xs font-semibold text-emerald-800 transition hover:bg-emerald-500/20"
-                                >
-                                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                                  IDLE {idleHrs}h — Ready for New PO
-                                </button>
-                              ) : (
-                                <>
-                                  {(() => {
-                                    // Assign non-overlapping sub-lanes when two bars share the same machine window
-                                    const positioned = mSlots
-                                      .map((slot) => {
-                                        const sMs = Math.max(day0Ms, new Date(slot.planned_start).getTime());
-                                        const eMs = Math.min(day0Ms + windowMs, new Date(slot.planned_end).getTime());
-                                        if (eMs <= day0Ms || sMs >= day0Ms + windowMs) return null;
-                                        const leftPct = ((sMs - day0Ms) / windowMs) * 100;
-                                        const widthPct = Math.max(9, ((eMs - sMs) / windowMs) * 100);
-                                        const rawHrs = Math.max(
-                                          0.1,
-                                          (new Date(slot.planned_end).getTime() - new Date(slot.planned_start).getTime()) / 3600000
-                                        );
-                                        return { slot, leftPct, widthPct: Math.min(100 - leftPct, widthPct), rawHrs };
-                                      })
-                                      .filter(Boolean) as Array<{ slot: typeof mSlots[number]; leftPct: number; widthPct: number; rawHrs: number }>;
-
-                                    const laneEnds: number[] = [];
-                                    const withLanes = positioned.map((item) => {
-                                      let lane = laneEnds.findIndex((endPct) => endPct <= item.leftPct + 0.5);
-                                      if (lane === -1) {
-                                        lane = laneEnds.length;
-                                        laneEnds.push(item.leftPct + item.widthPct);
-                                      } else {
-                                        laneEnds[lane] = item.leftPct + item.widthPct;
-                                      }
-                                      return { ...item, lane };
-                                    });
-                                    const totalLanes = Math.max(1, laneEnds.length);
-
-                                    return withLanes.map(({ slot, leftPct, widthPct, rawHrs, lane }) => {
-                                      const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
-                                      const durLabel = formatSlotDuration(rawHrs);
-                                      const topPct = totalLanes === 1 ? 12 : (lane / totalLanes) * 100 + 4;
-                                      const heightPct = totalLanes === 1 ? 76 : 100 / totalLanes - 8;
-                                      async function handleAddWorker(e: React.FormEvent) {
-    e.preventDefault();
-    if (!newWorker.worker_name.trim() || !newWorker.email.trim()) {
-      onError('Please enter Worker Name and Email.');
-      return;
-    }
-    setSaving(true);
-    try {
-      await addMfgWorker({
-        worker_name: newWorker.worker_name.trim(),
-        email: newWorker.email.trim().toLowerCase(),
-        role: newWorker.role,
-        primary_machine_code: newWorker.primary_machine_code,
-        active: true,
-      });
-      setNewWorker({ worker_name: '', email: '', role: 'operator', primary_machine_code: '' });
-      await refresh();
-      onToast('Worker added! They can now sign in with that email directly to the Shop-Floor Station.');
-    } catch (err: any) {
-      onError(err?.message || 'Failed to add worker');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-                                        <button
-                                          key={slot.id}
-                                          type="button"
-                                          onClick={() => {
-                                            setSelectedSlotId(slot.id);
-                                            setSubTab('worker');
-                                          }}
-                                          style={{
-                                            left: `${leftPct}%`,
-                                            width: `${widthPct}%`,
-                                            top: `${topPct}%`,
-                                            height: `${heightPct}%`,
-                                          }}
-                                          className="absolute flex items-center truncate rounded-lg border border-amber-300/80 bg-gradient-to-r from-[#D97706]/90 to-[#C26D3A]/95 px-2 text-[10px] font-semibold text-white shadow-xs transition hover:z-20 hover:brightness-105"
-                                          title={`${wo?.wo_number || 'WO'} · Op ${slot.op_no} ${slot.operation_name} (${durLabel}) — Click to open Worker Timer`}
-                                        >
-                                          <span className="truncate">
-                                            {wo?.part_no || 'Job'} · Op {slot.op_no} ({durLabel})
-                                          </span>
-                                        </button>
-                                      );
-                                    });
-                                  })()}
-                                  {idleHrs >= 8 && (
-                                    <span className="pointer-events-none absolute top-1 right-2 rounded-full bg-emerald-100/90 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                                      +{idleHrs}h Idle
-                                    </span>
-                                  )}
-                                </>
-                              )}
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                </div>
-              </div>
+              {/* Interactive Hourly & 6-Day Drag-and-Drop Machine Timetable */}
+              <InteractiveTimetable
+                state={state}
+                skipSundays={skipSundays}
+                onChangeSkipSundays={setSkipSundays}
+                onOpenNewPo={() => setSubTab('po_atp')}
+                onOpenWorkerTimer={(slotId) => {
+                  setSelectedSlotId(slotId);
+                  setSubTab('worker');
+                }}
+                onSimulateBreakdown={(machineCode) =>
+                  runLocalWhatIf({
+                    type: 'breakdown_ripple',
+                    machineCode,
+                    hours: 4,
+                    reason: `${machineCode} +4h breakdown simulation`,
+                  })
+                }
+                onRefresh={refresh}
+                onToast={onToast}
+                onError={onError}
+              />
 
               {/* Right Column: Timetable Planning Co-Pilot + Worker Benchmarks */}
               <div className="space-y-4 lg:col-span-3">
