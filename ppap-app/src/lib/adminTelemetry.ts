@@ -21,6 +21,15 @@ export function configureTelemetryAuth(getToken: TokenGetter, email: string) {
   currentEmail = (email || '').trim().toLowerCase();
 }
 
+export async function getClerkSessionToken(): Promise<string | null> {
+  if (!currentTokenGetter) return null;
+  try {
+    return await currentTokenGetter();
+  } catch {
+    return null;
+  }
+}
+
 async function callDashboardEdge(
   payload: Record<string, any>,
   explicitToken?: string

@@ -1,4 +1,29 @@
-import { supabase, WM_COMPANY_KEY } from './supabase';
+import { WM_COMPANY_KEY } from './supabase';
+import { getClerkSessionToken } from './adminTelemetry';
+
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
+const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+
+async function callMfgApi<T = any>(payload: Record<string, any>): Promise<T> {
+  const token = await getClerkSessionToken();
+  if (!token) {
+    throw new Error('Authentication required: please sign in to access Factory OS.');
+  }
+  const res = await fetch(`${supabaseUrl}/functions/v1/mfg-factory-api`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+      apikey: supabaseAnonKey,
+    },
+    body: JSON.stringify(payload),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json?.error || `Factory OS API error (${res.status})`);
+  }
+  return json as T;
+}
 
 export interface MfgMachine {
   id: string;
@@ -105,106 +130,24 @@ export interface FactoryOsState {
   benchmarks: MfgTimeBenchmark[];
 }
 
-export async function fetchFactoryOsState(companyKey: string = WM_COMPANY_KEY): Promise<FactoryOsState> {
-  const key = companyKey || WM_COMPANY_KEY;
-  const [mRes, poRes, woRes, slotRes, logRes, benchRes] = await Promise.all([
-    supabase.from('mfg_machines').select('*').eq('company_key', key).order('machine_code'),
-    supabase.from('mfg_purchase_orders').select('*').eq('company_key', key).order('created_at', { ascending: false }),
-    supabase.from('mfg_work_orders').select('*').eq('company_key', key).order('created_at', { ascending: false }),
-    supabase.from('mfg_schedule_slots').select('*').eq('company_key', key).order('planned_start'),
-    supabase.from('mfg_worker_time_logs').select('*').eq('company_key', key).order('logged_at', { ascending: false }).limit(50),
-    supabase.from('mfg_time_benchmarks').select('*').eq('company_key', key).order('updated_at', { ascending: false }),
-  ]);
-
-  return {
-    machines: (mRes.data as MfgMachine[]) || [],
-    purchaseOrders: (poRes.data as MfgPurchaseOrder[]) || [],
-    workOrders: (woRes.data as MfgWorkOrder[]) || [],
-    scheduleSlots: (slotRes.data as MfgScheduleSlot[]) || [],
-    workerLogs: (logRes.data as MfgWorkerTimeLog[]) || [],
-    benchmarks: (benchRes.data as MfgTimeBenchmark[]) || [],
-  };
+export async function fetchFactoryOsState(_companyKey: string = WM_COMPANY_KEY): Promise<FactoryOsState> {
+  return await callMfgApi<FactoryOsState>({ action: 'fetch_state' });
 }
 
 export async function addMfgMachine(
   machine: Omit<MfgMachine, 'id' | 'company_key' | 'created_at'>,
-  companyKey: string = WM_COMPANY_KEY
+  _companyKey: string = WM_COMPANY_KEY
 ): Promise<MfgMachine> {
-  const { data, error } = await supabase
-    .from('mfg_machines')
-    .insert({ ...machine, company_key: companyKey || WM_COMPANY_KEY })
-    .select('*')
-    .single();
-  if (error) throw error;
-  return data as MfgMachine;
+  const res = await callMfgApi<{ machine: MfgMachine }>({ action: 'add_machine', machine });
+  return res.machine;
 }
 
 export async function deleteMfgMachine(id: string): Promise<void> {
-  const { error } = await supabase.from('mfg_machines').delete().eq('id', id);
-  if (error) throw error;
+  await callMfgApi({ action: 'delete_machine', id });
 }
 
-export async function seedStarterMachines(companyKey: string = WM_COMPANY_KEY): Promise<void> {
-  const key = companyKey || WM_COMPANY_KEY;
-  const starters = [
-    {
-      company_key: key,
-      machine_code: 'CNC-01',
-      machine_name: 'CNC Turning Center 1',
-      machine_type: 'CNC Turning',
-      capabilities: { maxChuckMm: 300, accuracyMm: 0.01 },
-      shift_hours_per_day: 16,
-      efficiency_pct: 88,
-      hourly_rate: 850,
-      status: 'idle',
-    },
-    {
-      company_key: key,
-      machine_code: 'CNC-02',
-      machine_name: 'CNC Turning Center 2',
-      machine_type: 'CNC Turning',
-      capabilities: { maxChuckMm: 300, accuracyMm: 0.01 },
-      shift_hours_per_day: 16,
-      efficiency_pct: 92,
-      hourly_rate: 900,
-      status: 'idle',
-    },
-    {
-      company_key: key,
-      machine_code: 'HMC-01',
-      machine_name: 'HMC Horizontal Milling 1',
-      machine_type: 'HMC Milling',
-      capabilities: { axes: 4, accuracyMm: 0.01 },
-      shift_hours_per_day: 16,
-      efficiency_pct: 86,
-      hourly_rate: 1200,
-      status: 'idle',
-    },
-    {
-      company_key: key,
-      machine_code: 'VMC-01',
-      machine_name: 'VMC Drilling & Tapping 1',
-      machine_type: 'VMC / Drilling',
-      capabilities: { axes: 3, accuracyMm: 0.02 },
-      shift_hours_per_day: 16,
-      efficiency_pct: 90,
-      hourly_rate: 750,
-      status: 'idle',
-    },
-    {
-      company_key: key,
-      machine_code: 'HT-OUT',
-      machine_name: 'Induction Hardening (Outsource)',
-      machine_type: 'Heat Treatment',
-      capabilities: { outsourced: true },
-      shift_hours_per_day: 24,
-      efficiency_pct: 95,
-      hourly_rate: 0,
-      status: 'idle',
-    },
-  ];
-  const { error } = await supabase.from('mfg_machines').insert(starters);
-  if (error) throw error;
+export async function seedStarterMachines(_companyKey: string = WM_COMPANY_KEY): Promise<void> {
+  await callMfgApi({ action: 'seed_starter_machines' });
 }
 
 export interface PlannedOperationInput {
@@ -488,142 +431,50 @@ export async function confirmPurchaseOrderAndSchedule(opts: {
   notes: string;
   simulation: OrderAtpSimulation;
 }): Promise<{ po: MfgPurchaseOrder; wo: MfgWorkOrder }> {
-  const key = opts.companyKey || WM_COMPANY_KEY;
-  const cleanPo = opts.poNumber.trim();
-  if (!cleanPo) throw new Error('PO Number is required.');
-  if (!opts.customerName.trim()) throw new Error('Customer Name is required.');
-  if (!opts.partNo.trim()) throw new Error('Part Number is required.');
-
-  // Guard against duplicate PO numbers (including accidental double-click / retries)
-  const { data: dupRows, error: dupErr } = await supabase
-    .from('mfg_purchase_orders')
-    .select('id, po_number')
-    .eq('company_key', key)
-    .ilike('po_number', cleanPo)
-    .limit(1);
-  if (dupErr) throw dupErr;
-  if (dupRows && dupRows.length > 0) {
-    throw new Error(`PO number "${cleanPo}" already exists. Use a unique PO number or edit the existing PO.`);
-  }
-
   const promisedIso = opts.simulation.estimatedShipDate.toISOString().slice(0, 10);
-
-  const { data: poData, error: poErr } = await supabase
-    .from('mfg_purchase_orders')
-    .insert({
-      company_key: key,
-      po_number: cleanPo,
-      customer_name: opts.customerName,
-      part_no: opts.partNo,
-      part_name: opts.partName,
-      quantity: opts.quantity,
-      material_spec: opts.materialSpec,
-      material_lead_days: opts.materialLeadDays,
-      outsource_days: opts.outsourceDays,
-      promised_ship_date: promisedIso,
-      priority: opts.priority,
-      status: 'scheduled',
-      notes: opts.notes,
-    })
-    .select('*')
-    .single();
-  if (poErr) throw poErr;
-
-  const woNum = `WO-${opts.poNumber.replace(/[^A-Z0-9]/gi, '').slice(-6) || Date.now().toString().slice(-5)}`;
-  const { data: woData, error: woErr } = await supabase
-    .from('mfg_work_orders')
-    .insert({
-      company_key: key,
-      po_id: poData.id,
-      wo_number: woNum,
-      part_no: opts.partNo,
-      batch_qty: opts.quantity,
-      pfd_steps: opts.simulation.ops.map((o) => ({
-        opNo: o.opNo,
-        operationName: o.operationName,
-        machineCode: o.recommendedMachine?.machine_code || '',
-      })),
-      status: 'planned',
-    })
-    .select('*')
-    .single();
-  if (woErr) throw woErr;
-
-  if (opts.simulation.ops.length > 0) {
-    const slotRows = opts.simulation.ops.map((o) => ({
-      company_key: key,
-      work_order_id: woData.id,
-      machine_id: o.recommendedMachine?.id || null,
-      op_no: o.opNo,
-      operation_name: o.operationName,
-      est_setup_mins: o.estSetupMins,
-      est_cycle_mins_per_pc: o.estCycleMinsPerPc,
-      planned_start: o.plannedStart.toISOString(),
-      planned_end: o.plannedEnd.toISOString(),
-      status: 'scheduled',
-      routing_reason: o.routingReason,
-    }));
-    const { error: slotErr } = await supabase.from('mfg_schedule_slots').insert(slotRows);
-    if (slotErr) throw slotErr;
-  }
-
-  return { po: poData as MfgPurchaseOrder, wo: woData as MfgWorkOrder };
+  return await callMfgApi<{ po: MfgPurchaseOrder; wo: MfgWorkOrder }>({
+    action: 'confirm_po',
+    poNumber: opts.poNumber,
+    customerName: opts.customerName,
+    partNo: opts.partNo,
+    partName: opts.partName,
+    quantity: opts.quantity,
+    materialSpec: opts.materialSpec,
+    materialLeadDays: opts.materialLeadDays,
+    outsourceDays: opts.outsourceDays,
+    promisedShipDate: promisedIso,
+    priority: opts.priority,
+    notes: opts.notes,
+    ops: opts.simulation.ops.map((o) => ({
+      opNo: o.opNo,
+      operationName: o.operationName,
+      machineId: o.recommendedMachine?.id || null,
+      machineCode: o.recommendedMachine?.machine_code || '',
+      estSetupMins: o.estSetupMins,
+      estCycleMinsPerPc: o.estCycleMinsPerPc,
+      plannedStart: o.plannedStart.toISOString(),
+      plannedEnd: o.plannedEnd.toISOString(),
+      routingReason: o.routingReason,
+    })),
+  });
 }
 
 export async function updatePurchaseOrder(
   poId: string,
   patch: Partial<Pick<MfgPurchaseOrder, 'status' | 'priority' | 'quantity' | 'promised_ship_date' | 'customer_name'>>
 ): Promise<void> {
-  const { error } = await supabase
-    .from('mfg_purchase_orders')
-    .update(patch)
-    .eq('id', poId);
-  if (error) throw error;
+  await callMfgApi({ action: 'update_po', poId, patch });
 }
 
 export async function deletePurchaseOrder(poId: string): Promise<void> {
-  const { data: wos } = await supabase
-    .from('mfg_work_orders')
-    .select('id')
-    .eq('po_id', poId);
-  const woIds = (wos || []).map((w: any) => w.id);
-
-  if (woIds.length > 0) {
-    const { data: slots } = await supabase
-      .from('mfg_schedule_slots')
-      .select('id')
-      .in('work_order_id', woIds);
-    const slotIds = (slots || []).map((s: any) => s.id);
-    if (slotIds.length > 0) {
-      await supabase.from('mfg_worker_time_logs').delete().in('schedule_slot_id', slotIds);
-      await supabase.from('mfg_schedule_slots').delete().in('id', slotIds);
-    }
-    await supabase.from('mfg_work_orders').delete().in('id', woIds);
-  }
-
-  const { error } = await supabase.from('mfg_purchase_orders').delete().eq('id', poId);
-  if (error) throw error;
+  await callMfgApi({ action: 'delete_po', poId });
 }
 
 export async function updateScheduleSlotStatus(
   slotId: string,
   status: MfgScheduleSlot['status']
 ): Promise<void> {
-  const patch: Record<string, any> = {
-    status,
-    updated_at: new Date().toISOString(),
-  };
-  if (status === 'setup' || status === 'running') {
-    patch.actual_start = new Date().toISOString();
-  }
-  if (status === 'completed') {
-    patch.actual_end = new Date().toISOString();
-  }
-  const { error } = await supabase
-    .from('mfg_schedule_slots')
-    .update(patch)
-    .eq('id', slotId);
-  if (error) throw error;
+  await callMfgApi({ action: 'update_slot_status', slotId, status });
 }
 
 export async function rerouteScheduleSlot(
@@ -633,17 +484,14 @@ export async function rerouteScheduleSlot(
   newEnd: Date,
   reason: string
 ): Promise<void> {
-  const { error } = await supabase
-    .from('mfg_schedule_slots')
-    .update({
-      machine_id: newMachineId,
-      planned_start: newStart.toISOString(),
-      planned_end: newEnd.toISOString(),
-      routing_reason: reason,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', slotId);
-  if (error) throw error;
+  await callMfgApi({
+    action: 'reroute_slot',
+    slotId,
+    newMachineId,
+    newStart: newStart.toISOString(),
+    newEnd: newEnd.toISOString(),
+    reason,
+  });
 }
 
 export async function logWorkerTimeAndCalibrate(opts: {
@@ -664,72 +512,24 @@ export async function logWorkerTimeAndCalibrate(opts: {
   notes: string;
   markCompleted: boolean;
 }): Promise<void> {
-  const key = opts.companyKey || WM_COMPANY_KEY;
-
-  const { error: logErr } = await supabase.from('mfg_worker_time_logs').insert({
-    company_key: key,
-    schedule_slot_id: opts.slot.id,
-    worker_name: opts.workerName,
-    worker_expected_setup_mins: opts.workerExpectedSetupMins,
-    worker_expected_cycle_mins: opts.workerExpectedCycleMins,
-    actual_setup_mins: opts.actualSetupMins,
-    actual_cycle_mins: opts.actualCycleMins,
-    good_qty: opts.goodQty,
-    scrap_qty: opts.scrapQty,
-    downtime_mins: opts.downtimeMins,
-    downtime_reason: opts.downtimeReason,
+  await callMfgApi({
+    action: 'log_worker_time',
+    slot: opts.slot,
+    partFamily: opts.partFamily,
+    machineType: opts.machineType,
+    materialGrade: opts.materialGrade,
+    workerName: opts.workerName,
+    workerExpectedSetupMins: opts.workerExpectedSetupMins,
+    workerExpectedCycleMins: opts.workerExpectedCycleMins,
+    actualSetupMins: opts.actualSetupMins,
+    actualCycleMins: opts.actualCycleMins,
+    goodQty: opts.goodQty,
+    scrapQty: opts.scrapQty,
+    downtimeMins: opts.downtimeMins,
+    downtimeReason: opts.downtimeReason,
     notes: opts.notes,
+    markCompleted: opts.markCompleted,
   });
-  if (logErr) throw logErr;
-
-  // Update schedule slot status & actual timestamps
-  await supabase
-    .from('mfg_schedule_slots')
-    .update({
-      status: opts.markCompleted ? 'completed' : 'running',
-      actual_start: opts.slot.actual_start || new Date().toISOString(),
-      actual_end: opts.markCompleted ? new Date().toISOString() : null,
-      updated_at: new Date().toISOString(),
-    })
-    .eq('id', opts.slot.id);
-
-  // Calibrate mfg_time_benchmarks with actual / worker-verified times
-  const { data: existing } = await supabase
-    .from('mfg_time_benchmarks')
-    .select('*')
-    .eq('company_key', key)
-    .eq('operation_type', opts.slot.operation_name)
-    .limit(1)
-    .maybeSingle();
-
-  const measuredSetup = opts.actualSetupMins > 0 ? opts.actualSetupMins : opts.workerExpectedSetupMins;
-  const measuredCycle = opts.actualCycleMins > 0 ? opts.actualCycleMins : opts.workerExpectedCycleMins;
-
-  if (existing) {
-    const n = (existing.sample_count || 1) + 1;
-    const nextSetup = +(((existing.avg_setup_mins * (n - 1)) + measuredSetup) / n).toFixed(1);
-    const nextCycle = +(((existing.avg_cycle_mins * (n - 1)) + measuredCycle) / n).toFixed(2);
-    await supabase
-      .from('mfg_time_benchmarks')
-      .update({
-        avg_setup_mins: nextSetup,
-        avg_cycle_mins: nextCycle,
-        sample_count: n,
-        updated_at: new Date().toISOString(),
-      })
-      .eq('id', existing.id);
-  } else {
-    await supabase.from('mfg_time_benchmarks').insert({
-      company_key: key,
-      part_family: opts.partFamily || 'General CNC',
-      operation_type: opts.slot.operation_name,
-      machine_type: opts.machineType || 'CNC Turning',
-      material_grade: opts.materialGrade || '',
-      avg_setup_mins: measuredSetup,
-      avg_cycle_mins: measuredCycle,
-      sample_count: 1,
-    });
-  }
 }
 
 // ============================================================
@@ -759,71 +559,24 @@ export interface MfgRfqRecord {
   updated_at?: string;
 }
 
-export async function listMfgRfqs(companyKey: string = WM_COMPANY_KEY): Promise<MfgRfqRecord[]> {
-  const key = companyKey || WM_COMPANY_KEY;
-  const { data, error } = await supabase
-    .from('mfg_rfqs')
-    .select('*')
-    .eq('company_key', key)
-    .order('updated_at', { ascending: false })
-    .limit(50);
-  if (error) throw error;
-  return (data as MfgRfqRecord[]) || [];
+export async function listMfgRfqs(_companyKey: string = WM_COMPANY_KEY): Promise<MfgRfqRecord[]> {
+  const res = await callMfgApi<{ rfqs: MfgRfqRecord[] }>({ action: 'list_rfqs' });
+  return res.rfqs || [];
 }
 
 export async function saveMfgRfq(
   record: Omit<MfgRfqRecord, 'id' | 'created_at' | 'updated_at'> & { id?: string | null }
 ): Promise<MfgRfqRecord> {
-  const row = {
-    company_key: record.company_key || WM_COMPANY_KEY,
-    quote_no: record.quote_no,
-    revision: record.revision ?? 0,
-    status: record.status || 'draft',
-    customer_name: record.customer_name || '',
-    part_no: record.part_no || '',
-    part_name: record.part_name || '',
-    material: record.material || '',
-    rfq_qty: Math.max(1, Math.round(record.rfq_qty || 1)),
-    currency: record.currency || 'INR',
-    unit_price: Number(record.unit_price) || 0,
-    total_price: Number(record.total_price) || 0,
-    nre_total: Number(record.nre_total) || 0,
-    est_ship_date: record.est_ship_date || null,
-    payload: record.payload || {},
-    updated_at: new Date().toISOString(),
-  };
-
-  if (record.id) {
-    const { data, error } = await supabase
-      .from('mfg_rfqs')
-      .update(row)
-      .eq('id', record.id)
-      .select('*')
-      .single();
-    if (error) throw error;
-    return data as MfgRfqRecord;
-  }
-
-  const { data, error } = await supabase
-    .from('mfg_rfqs')
-    .insert(row)
-    .select('*')
-    .single();
-  if (error) throw error;
-  return data as MfgRfqRecord;
+  const res = await callMfgApi<{ rfq: MfgRfqRecord }>({ action: 'save_rfq', record });
+  return res.rfq;
 }
 
 export async function updateMfgRfqStatus(id: string, status: MfgRfqStatus): Promise<void> {
-  const { error } = await supabase
-    .from('mfg_rfqs')
-    .update({ status, updated_at: new Date().toISOString() })
-    .eq('id', id);
-  if (error) throw error;
+  await callMfgApi({ action: 'update_rfq_status', id, status });
 }
 
 export async function deleteMfgRfq(id: string): Promise<void> {
-  const { error } = await supabase.from('mfg_rfqs').delete().eq('id', id);
-  if (error) throw error;
+  await callMfgApi({ action: 'delete_rfq', id });
 }
 
 // ============================================================
@@ -1180,26 +933,9 @@ export function simulateWhatIfTimetable(
 }
 
 export async function applyWhatIfTimetable(impact: WhatIfImpactResult): Promise<void> {
-  await Promise.all(
-    impact.changes.map((c) =>
-      supabase
-        .from('mfg_schedule_slots')
-        .update({
-          machine_id: c.newMachineId || null,
-          planned_start: c.newStart,
-          planned_end: c.newEnd,
-          routing_reason: c.routingReason,
-          updated_at: new Date().toISOString(),
-        })
-        .eq('id', c.slotId)
-    )
-  );
-  await Promise.all(
-    impact.affectedPos.map((p) =>
-      supabase
-        .from('mfg_purchase_orders')
-        .update({ promised_ship_date: p.newShipDate })
-        .eq('id', p.poId)
-    )
-  );
+  await callMfgApi({
+    action: 'apply_what_if',
+    changes: impact.changes,
+    affectedPos: impact.affectedPos,
+  });
 }
