@@ -4,8 +4,6 @@ import {
   Cpu,
   Plus,
   Trash2,
-  Play,
-  Pause,
   CheckCircle2,
   Sparkles,
   Clock,
@@ -14,13 +12,13 @@ import {
   Wrench,
   RefreshCw,
   ArrowRight,
-  ShieldCheck,
   AlertTriangle,
   Send,
   Loader2,
   Zap,
 } from 'lucide-react';
 import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
+import { ShopFloorStation } from './ShopFloorStation';
 import {
   planTimetableCopilotAI,
   type TimetableCopilotAction,
@@ -33,13 +31,11 @@ import {
   deleteMfgMachine,
   deletePurchaseOrder,
   fetchFactoryOsState,
-  logWorkerTimeAndCalibrate,
   rerouteScheduleSlot,
   seedStarterMachines,
   simulateOrderAtp,
   simulateWhatIfTimetable,
   updatePurchaseOrder,
-  updateScheduleSlotStatus,
   type FactoryOsState,
   type MfgPurchaseOrder,
   type PlannedOperationInput,
@@ -60,23 +56,8 @@ interface Props {
 const GLASS_CARD =
   'rounded-2xl border border-white/85 bg-white/75 backdrop-blur-xl shadow-[0_8px_30px_rgba(120,96,72,0.08)]';
 
-const DOWNTIME_REASONS = [
-  'Tool Change',
-  'Material Wait',
-  'Gauge / QC Check',
-  'Fixture Setup',
-  'Maintenance',
-];
-
 function formatDateShort(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-}
-
-function formatTimer(sec: number): string {
-  const h = Math.floor(sec / 3600);
-  const m = Math.floor((sec % 3600) / 60);
-  const s = sec % 60;
-  return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
 }
 
 function formatSlotDuration(hours: number): string {
@@ -156,46 +137,8 @@ export const FactoryOsPanel: React.FC<Props> = ({
     hourly_rate: 850,
   });
 
-  // Shop-Floor Worker Station state (no hardcoded operator, qty, or CTQ defaults)
+  // Active slot selection for Shop-Floor Station
   const [selectedSlotId, setSelectedSlotId] = useState<string>('');
-  const [workerName, setWorkerName] = useState(currentUserName || '');
-  const [timerMode, setTimerMode] = useState<'idle' | 'setup' | 'running' | 'paused'>('idle');
-  const [setupSecs, setSetupSecs] = useState(0);
-  const [runSecs, setRunSecs] = useState(0);
-  const [downtimeSecs, setDowntimeSecs] = useState(0);
-  const [workerExpSetup, setWorkerExpSetup] = useState(30);
-  const [workerExpCycle, setWorkerExpCycle] = useState(6.0);
-  const [goodQty, setGoodQty] = useState(0);
-  const [scrapQty, setScrapQty] = useState(0);
-  const [downtimeReason, setDowntimeReason] = useState('');
-  const [workerNotes, setWorkerNotes] = useState('');
-  const [ctqReading, setCtqReading] = useState('');
-  const [ctqPassCount, setCtqPassCount] = useState(0);
-  const [qaAlertSent, setQaAlertSent] = useState(false);
-
-  async function handleTimerAction(nextMode: 'setup' | 'running' | 'paused') {
-    setTimerMode(nextMode);
-    const label =
-      nextMode === 'setup'
-        ? 'Setup timer started'
-        : nextMode === 'running'
-          ? 'Production timer running'
-          : 'Paused — downtime timer active';
-    onToast(label);
-    if (activeSlot) {
-      try {
-        await updateScheduleSlotStatus(activeSlot.id, nextMode);
-        setState((prev) => ({
-          ...prev,
-          scheduleSlots: prev.scheduleSlots.map((s) =>
-            s.id === activeSlot.id ? { ...s, status: nextMode } : s
-          ),
-        }));
-      } catch (err: any) {
-        onError(err?.message || 'Could not sync machine status');
-      }
-    }
-  }
 
   async function refresh() {
     setLoading(true);
@@ -217,17 +160,6 @@ export const FactoryOsPanel: React.FC<Props> = ({
     void refresh();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [companyKey]);
-
-  // Live 1-second shop-floor timer
-  useEffect(() => {
-    if (timerMode === 'idle') return;
-    const id = setInterval(() => {
-      if (timerMode === 'setup') setSetupSecs((s) => s + 1);
-      else if (timerMode === 'running') setRunSecs((s) => s + 1);
-      else if (timerMode === 'paused') setDowntimeSecs((s) => s + 1);
-    }, 1000);
-    return () => clearInterval(id);
-  }, [timerMode]);
 
   // Live ATP Simulation
   const simulation = useMemo(
@@ -299,18 +231,6 @@ export const FactoryOsPanel: React.FC<Props> = ({
     }
     return null;
   }, [state.scheduleSlots, state.machines]);
-
-  const activeSlot = state.scheduleSlots.find((s) => s.id === selectedSlotId) || null;
-  const activeSlotWo = activeSlot ? state.workOrders.find((w) => w.id === activeSlot.work_order_id) : null;
-  const activeSlotMachine = activeSlot ? state.machines.find((m) => m.id === activeSlot.machine_id) : null;
-  const cpMatchesActivePart = Boolean(
-    activeHeader.partNo &&
-      activeSlotWo?.part_no &&
-      activeHeader.partNo.trim().toLowerCase() === activeSlotWo.part_no.trim().toLowerCase()
-  );
-  const ctqCheckRow = cpMatchesActivePart
-    ? activeControlPlanRows.find((r) => Boolean(r.specialChar)) || activeControlPlanRows[0] || null
-    : null;
 
   async function handleConfirmPo() {
     setPoFormError(null);
@@ -517,64 +437,6 @@ export const FactoryOsPanel: React.FC<Props> = ({
       onToast('Machine added to plant capacity registry!');
     } catch (err: any) {
       onError(err?.message || 'Failed to add machine');
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function handleLogWorkerTime(markCompleted: boolean) {
-    if (!activeSlot) return;
-    const batchLimit = activeSlotWo?.batch_qty || 1;
-    if (markCompleted && setupSecs === 0 && runSecs === 0) {
-      onError('Start Setup or Run Production timer before completing a batch.');
-      return;
-    }
-    if (goodQty + scrapQty > batchLimit) {
-      onError(`Good (${goodQty}) + Scrap (${scrapQty}) cannot exceed batch quantity (${batchLimit}).`);
-      return;
-    }
-    if (markCompleted && goodQty + scrapQty === 0) {
-      onError('Enter at least 1 Good or Scrap piece before completing the batch.');
-      return;
-    }
-    setSaving(true);
-    try {
-      const actualSetupMins = setupSecs > 0 ? +(setupSecs / 60).toFixed(1) : workerExpSetup;
-      const actualCycleMins =
-        runSecs > 0 && goodQty > 0 ? +(runSecs / 60 / goodQty).toFixed(2) : workerExpCycle;
-      await logWorkerTimeAndCalibrate({
-        companyKey,
-        slot: activeSlot,
-        partFamily: activeSlotWo?.part_no || partNo,
-        machineType: activeSlotMachine?.machine_type || 'CNC Turning',
-        materialGrade: materialSpec,
-        workerName: workerName.trim() || 'Operator',
-        workerExpectedSetupMins: workerExpSetup,
-        workerExpectedCycleMins: workerExpCycle,
-        actualSetupMins,
-        actualCycleMins,
-        goodQty,
-        scrapQty,
-        downtimeMins: +(downtimeSecs / 60).toFixed(1),
-        downtimeReason,
-        notes: [workerNotes, ctqReading ? `CTQ Reading: ${ctqReading}` : ''].filter(Boolean).join(' | '),
-        markCompleted,
-      });
-      setTimerMode('idle');
-      setSetupSecs(0);
-      setRunSecs(0);
-      setDowntimeSecs(0);
-      setGoodQty(0);
-      setScrapQty(0);
-      setCtqReading('');
-      await refresh();
-      onToast(
-        markCompleted
-          ? 'Batch completed & AI time benchmark calibrated!'
-          : 'Worker time & calibration input logged!'
-      );
-    } catch (err: any) {
-      onError(err?.message || 'Failed to save worker log');
     } finally {
       setSaving(false);
     }
@@ -864,8 +726,6 @@ export const FactoryOsPanel: React.FC<Props> = ({
                                           type="button"
                                           onClick={() => {
                                             setSelectedSlotId(slot.id);
-                                            setGoodQty(0);
-                                            setScrapQty(0);
                                             setSubTab('worker');
                                           }}
                                           style={{
@@ -1428,528 +1288,29 @@ export const FactoryOsPanel: React.FC<Props> = ({
         )}
 
         {/* ==================== SUB-TAB 3: SHOP-FLOOR WORKER TIMER & CALIBRATION ==================== */}
-        {subTab === 'worker' && (() => {
-          const activePo = activeSlotWo
-            ? state.purchaseOrders.find((p) => p.id === activeSlotWo.po_id)
-            : null;
-          const batchTarget = activeSlotWo?.batch_qty || 150;
-          const displaySecs =
-            timerMode === 'setup'
-              ? setupSecs
-              : timerMode === 'paused'
-                ? downtimeSecs
-                : runSecs;
-          const queueSlots = state.scheduleSlots.filter((s) => s.status !== 'completed');
-
-          return (
-            <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
-              {/* Main iPad-Style Liquid Glass Station (9 cols on xl) */}
-              <div className="space-y-4 xl:col-span-9">
-                {/* Top Full-Width Frosted Station Header */}
-                <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-3 px-5 py-3.5`}>
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span
-                      className={`h-3 w-3 shrink-0 rounded-full ${
-                        timerMode === 'running'
-                          ? 'animate-pulse bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.7)]'
-                          : timerMode === 'setup'
-                            ? 'animate-pulse bg-blue-500'
-                            : timerMode === 'paused'
-                              ? 'bg-amber-500'
-                              : 'bg-emerald-500'
-                      }`}
-                    />
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-bold text-[#1C1917]">
-                          Shop-Floor Station · {activeSlotMachine?.machine_code || 'Select Machine'}
-                        </span>
-                        <select
-                          value={selectedSlotId}
-                          onChange={(e) => {
-                            const nextId = e.target.value;
-                            setSelectedSlotId(nextId);
-                            setGoodQty(0);
-                            setScrapQty(0);
-                            setSetupSecs(0);
-                            setRunSecs(0);
-                            setDowntimeSecs(0);
-                            setTimerMode('idle');
-                            const nextSlot = state.scheduleSlots.find((s) => s.id === nextId);
-                            if (nextSlot) {
-                              setWorkerExpSetup(Number(nextSlot.est_setup_mins) || 25);
-                              setWorkerExpCycle(Number(nextSlot.est_cycle_mins_per_pc) || 6);
-                            }
-                          }}
-                          aria-label="Select active shop-floor job"
-                          className="rounded-full border border-stone-200/80 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-[#78716C] outline-none hover:bg-white"
-                        >
-                          {state.scheduleSlots.length === 0 && <option value="">No jobs scheduled</option>}
-                          {state.scheduleSlots.map((s) => {
-                            const m = state.machines.find((x) => x.id === s.machine_id);
-                            const wo = state.workOrders.find((w) => w.id === s.work_order_id);
-                            return (
-                              <option key={s.id} value={s.id}>
-                                {m?.machine_code || 'TBD'} · {wo?.part_no || 'Job'} · Op {s.op_no} ({s.status})
-                              </option>
-                            );
-                          })}
-                        </select>
-                      </div>
-                      <div className="truncate text-xs text-[#78716C]">
-                        {activePo ? `${activePo.po_number} · ${activePo.part_name || activePo.part_no}` : activeSlotWo?.part_no || 'Ready for Job'}{' '}
-                        {activeSlot ? `· Op ${activeSlot.op_no}: ${activeSlot.operation_name}` : ''}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Operator Pill */}
-                  <div className="flex items-center gap-2 rounded-full border border-white/90 bg-white/80 px-3 py-1.5 shadow-2xs">
-                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-[#D97706] to-[#B45309] text-[10px] font-bold text-white">
-                      {(workerName || 'OP').slice(0, 2).toUpperCase()}
-                    </div>
-                    <input
-                      value={workerName}
-                      onChange={(e) => setWorkerName(e.target.value)}
-                      aria-label="Operator name"
-                      className="w-24 bg-transparent text-xs font-semibold text-[#1C1917] outline-none"
-                    />
-                  </div>
-                </div>
-
-                {/* Middle 2-Column Liquid Glass Workspace: Timer (left) + Calibration Sliders (right) */}
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
-                  {/* LEFT CARD: Big Timer + 2x2 Tactile Pill Buttons */}
-                  <div className={`${GLASS_CARD} flex flex-col justify-between p-5 md:col-span-5`}>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm font-bold text-[#1C1917]">Timer</span>
-                      <span
-                        className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${
-                          timerMode === 'running'
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : timerMode === 'setup'
-                              ? 'bg-blue-100 text-blue-800'
-                              : timerMode === 'paused'
-                                ? 'bg-amber-100 text-amber-900'
-                                : 'bg-stone-200/80 text-stone-600'
-                        }`}
-                      >
-                        {timerMode === 'idle' ? 'Ready' : timerMode}
-                      </span>
-                    </div>
-
-                    <div className="my-6 text-center">
-                      <div className="font-mono text-5xl font-bold tracking-tight text-[#1C1917] tabular-nums">
-                        {formatTimer(displaySecs)}
-                      </div>
-                      <div className="mt-2 flex justify-center gap-3 text-[11px] font-medium text-[#78716C] tabular-nums">
-                        <span>Setup {formatTimer(setupSecs)}</span>
-                        <span>·</span>
-                        <span>Run {formatTimer(runSecs)}</span>
-                        <span>·</span>
-                        <span>Down {formatTimer(downtimeSecs)}</span>
-                      </div>
-                    </div>
-
-                    {/* Exact 2x2 Tactile Pill Grid matching Mockup */}
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => void handleTimerAction('setup')}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-3 text-xs font-bold shadow-xs transition active:scale-[0.98] ${
-                          timerMode === 'setup'
-                            ? 'bg-blue-600 text-white shadow-md'
-                            : 'border border-white bg-white/90 text-[#1C1917] hover:bg-white'
-                        }`}
-                      >
-                        Start Setup
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleTimerAction('running')}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] ${
-                          timerMode === 'running'
-                            ? 'bg-emerald-600 ring-2 ring-emerald-300'
-                            : 'bg-[#34C759] hover:bg-emerald-600'
-                        }`}
-                      >
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                        Run Production
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleTimerAction('paused')}
-                        className={`inline-flex items-center justify-center gap-1.5 rounded-full px-3 py-3 text-xs font-bold text-white shadow-sm transition active:scale-[0.98] ${
-                          timerMode === 'paused'
-                            ? 'bg-amber-600 ring-2 ring-amber-300'
-                            : 'bg-[#F59E0B] hover:bg-amber-600'
-                        }`}
-                      >
-                        <Pause className="h-3.5 w-3.5 fill-current" />
-                        Pause / Downtime
-                      </button>
-
-                      <button
-                        type="button"
-                        disabled={
-                          !activeSlot ||
-                          saving ||
-                          (setupSecs === 0 && runSecs === 0) ||
-                          goodQty + scrapQty === 0 ||
-                          goodQty + scrapQty > batchTarget
-                        }
-                        onClick={() => void handleLogWorkerTime(true)}
-                        title={
-                          setupSecs === 0 && runSecs === 0
-                            ? 'Press Start Setup or Run Production first'
-                            : goodQty + scrapQty === 0
-                              ? 'Enter Good or Scrap pcs first'
-                              : goodQty + scrapQty > batchTarget
-                                ? `Good + Scrap cannot exceed batch qty (${batchTarget})`
-                                : 'Complete batch & calibrate benchmarks'
-                        }
-                        className="inline-flex items-center justify-center gap-1.5 rounded-full border border-stone-300/80 bg-stone-500/85 px-3 py-3 text-xs font-bold text-white shadow-sm transition hover:bg-stone-700 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"
-                      >
-                        {saving ? 'Saving…' : 'Complete Batch'}
-                      </button>
-                    </div>
-                    {(setupSecs === 0 && runSecs === 0) || goodQty + scrapQty === 0 || goodQty + scrapQty > batchTarget ? (
-                      <p className="mt-2 text-center text-[10px] font-medium text-[#78716C]">
-                        {setupSecs === 0 && runSecs === 0
-                          ? 'Press Start Setup or Run Production to unlock Complete Batch.'
-                          : goodQty + scrapQty > batchTarget
-                            ? `Good (${goodQty}) + Scrap (${scrapQty}) exceeds PO batch qty (${batchTarget}).`
-                            : 'Log at least 1 Good or Scrap piece to complete batch.'}
-                      </p>
-                    ) : null}
-                  </div>
-
-                  {/* RIGHT CARD: Worker Time Input & Calibration Sliders + Steppers */}
-                  <div className={`${GLASS_CARD} p-5 md:col-span-7 space-y-3.5`}>
-                    <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-bold text-[#1C1917]">Worker Time Input &amp; Calibration</h3>
-                      <button
-                        type="button"
-                        disabled={!activeSlot || saving}
-                        onClick={() => void handleLogWorkerTime(false)}
-                        className="inline-flex items-center gap-1 rounded-full bg-[#C26D3A] px-3 py-1 text-[11px] font-bold text-white shadow-2xs hover:bg-[#A85A2B] disabled:opacity-40"
-                      >
-                        <Sparkles className="h-3 w-3" />
-                        Save Log
-                      </button>
-                    </div>
-
-                    {/* 4 Interactive Range Sliders + Stepper Pills */}
-                    <div className="space-y-3 text-xs">
-                      {/* 1. Expected Setup */}
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-semibold text-[#1C1917]">
-                            Your Expected Setup: <strong className="tabular-nums">{workerExpSetup} min</strong>
-                          </span>
-                          <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
-                            <button
-                              type="button"
-                              onClick={() => setWorkerExpSetup((v) => Math.max(0, v - 5))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              −
-                            </button>
-                            <span className="min-w-8 border-x border-stone-200/70 px-1.5 text-center text-[11px] font-semibold tabular-nums">
-                              {workerExpSetup}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setWorkerExpSetup((v) => Math.min(180, v + 5))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={120}
-                          step={5}
-                          value={workerExpSetup}
-                          onChange={(e) => setWorkerExpSetup(Number(e.target.value))}
-                          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-[#C26D3A]"
-                        />
-                      </div>
-
-                      {/* 2. Expected Cycle/pc */}
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-semibold text-[#1C1917]">
-                            Expected Cycle/pc: <strong className="tabular-nums">{workerExpCycle} min</strong>
-                          </span>
-                          <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
-                            <button
-                              type="button"
-                              onClick={() => setWorkerExpCycle((v) => Math.max(0.5, +(v - 0.5).toFixed(1)))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              −
-                            </button>
-                            <span className="min-w-8 border-x border-stone-200/70 px-1.5 text-center text-[11px] font-semibold tabular-nums">
-                              {workerExpCycle}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setWorkerExpCycle((v) => Math.min(60, +(v + 0.5).toFixed(1)))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                        <input
-                          type="range"
-                          min={0.5}
-                          max={30}
-                          step={0.5}
-                          value={workerExpCycle}
-                          onChange={(e) => setWorkerExpCycle(Number(e.target.value))}
-                          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-[#C26D3A]"
-                        />
-                      </div>
-
-                      {/* 3. Good Pcs */}
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-semibold text-[#1C1917]">
-                            Good Pcs: <strong className="text-emerald-700 tabular-nums">{goodQty} / {Math.max(0, batchTarget - scrapQty)}</strong>
-                          </span>
-                          <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
-                            <button
-                              type="button"
-                              onClick={() => setGoodQty((v) => Math.max(0, v - 1))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              −
-                            </button>
-                            <span className="min-w-8 border-x border-stone-200/70 px-1.5 text-center text-[11px] font-semibold tabular-nums">
-                              {goodQty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setGoodQty((v) => Math.min(Math.max(0, batchTarget - scrapQty), v + 1))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={Math.max(0, batchTarget - scrapQty)}
-                          step={1}
-                          value={Math.min(goodQty, Math.max(0, batchTarget - scrapQty))}
-                          onChange={(e) => setGoodQty(Math.min(Math.max(0, batchTarget - scrapQty), Number(e.target.value)))}
-                          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-emerald-600"
-                        />
-                      </div>
-
-                      {/* 4. Scrap */}
-                      <div>
-                        <div className="mb-1 flex items-center justify-between">
-                          <span className="font-semibold text-[#1C1917]">
-                            Scrap: <strong className="text-rose-700 tabular-nums">{scrapQty} / {Math.max(0, batchTarget - goodQty)}</strong>
-                          </span>
-                          <div className="inline-flex items-center overflow-hidden rounded-full border border-stone-200/90 bg-white/90 shadow-2xs">
-                            <button
-                              type="button"
-                              onClick={() => setScrapQty((v) => Math.max(0, v - 1))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              −
-                            </button>
-                            <span className="min-w-8 border-x border-stone-200/70 px-1.5 text-center text-[11px] font-semibold tabular-nums">
-                              {scrapQty}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setScrapQty((v) => Math.min(Math.max(0, batchTarget - goodQty), v + 1))}
-                              className="px-2.5 py-0.5 text-xs font-bold text-[#1C1917] hover:bg-stone-100"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-                        <input
-                          type="range"
-                          min={0}
-                          max={Math.max(0, batchTarget - goodQty)}
-                          step={1}
-                          value={Math.min(scrapQty, Math.max(0, batchTarget - goodQty))}
-                          onChange={(e) => setScrapQty(Math.min(Math.max(0, batchTarget - goodQty), Number(e.target.value)))}
-                          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-stone-300/80 accent-rose-600"
-                        />
-                      </div>
-                    </div>
-
-                    {/* Quick Downtime Reasons */}
-                    <div className="pt-1">
-                      <div className="mb-1.5 text-[11px] font-semibold text-[#78716C]">Quick downtime reasons:</div>
-                      <div className="flex flex-wrap gap-1.5">
-                        {DOWNTIME_REASONS.map((r) => (
-                          <button
-                            key={r}
-                            type="button"
-                            onClick={() => {
-                              const next = downtimeReason === r ? '' : r;
-                              setDowntimeReason(next);
-                              if (next && timerMode !== 'paused') {
-                                void handleTimerAction('paused');
-                              }
-                            }}
-                            className={`rounded-full px-3 py-1 text-[11px] font-semibold shadow-2xs transition ${
-                              downtimeReason === r
-                                ? 'bg-[#C26D3A] text-white'
-                                : 'border border-white bg-white/90 text-[#1C1917] hover:bg-white'
-                            }`}
-                          >
-                            {r}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Bottom Full-Width Liquid Glass Strip: Live Control Plan Check (1/Hr CTQ) */}
-                <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-3 px-5 py-3.5`}>
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-stone-200 bg-white text-xs font-bold text-[#1C1917] shadow-2xs">
-                      {ctqCheckRow?.balloonNo || '—'}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="text-xs font-bold text-[#1C1917]">
-                        Live Control Plan Check (1/Hr CTQ)
-                        {ctqPassCount > 0 && (
-                          <span className="ml-2 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
-                            {ctqPassCount} Passed this shift
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate text-xs text-[#78716C]">
-                        {ctqCheckRow
-                          ? `${ctqCheckRow.productChar} ${ctqCheckRow.specTolerance} (${ctqCheckRow.evaluationTechnique})`
-                          : `No Control Plan CTQ linked for ${activeSlotWo?.part_no || 'this part'} — enter actual reading to log`}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2.5">
-                    <input
-                      value={ctqReading}
-                      onChange={(e) => setCtqReading(e.target.value)}
-                      placeholder="Reading"
-                      className="w-24 rounded-xl border border-stone-200/90 bg-white/90 px-3 py-2 text-center font-mono text-sm font-bold text-[#1C1917] tabular-nums shadow-inner outline-none focus:border-emerald-500"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const val = ctqReading.trim() || 'OK';
-                        setCtqPassCount((c) => c + 1);
-                        setWorkerNotes((prev) =>
-                          [prev, `1/Hr CTQ Check (${val}) PASS`].filter(Boolean).join(' · ')
-                        );
-                        onToast(`CTQ reading ${val} marked PASS & added to shift log!`);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-[#34C759] px-6 py-2.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-600 active:scale-[0.98]"
-                    >
-                      <CheckCircle2 className="h-4 w-4" />
-                      Pass
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {/* Right Column: iPhone-Style "My Shift Queue" Card (3 cols on xl) */}
-              <div className={`${GLASS_CARD} flex flex-col justify-between p-4 xl:col-span-3 space-y-4`}>
-                <div className="space-y-3">
-                  <div className="text-center text-sm font-bold text-[#1C1917]">My Shift Queue</div>
-
-                  {queueSlots.length === 0 ? (
-                    <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 p-4 text-center text-xs text-[#78716C]">
-                      No queued jobs. Confirm a PO in &quot;New PO &amp; Ship Date&quot; first.
-                    </div>
-                  ) : (
-                    <div className="space-y-2.5">
-                      {queueSlots.slice(0, 5).map((slot) => {
-                        const wo = state.workOrders.find((w) => w.id === slot.work_order_id);
-                        const po = wo ? state.purchaseOrders.find((p) => p.id === wo.po_id) : null;
-                        const isSel = slot.id === selectedSlotId;
-                        const isRunning = slot.status === 'running' || (isSel && timerMode === 'running');
-                        return (
-                          <button
-                            key={slot.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedSlotId(slot.id);
-                              setWorkerExpSetup(Number(slot.est_setup_mins) || 25);
-                              setWorkerExpCycle(Number(slot.est_cycle_mins_per_pc) || 6);
-                              onToast(`Switched station to ${po?.po_number || wo?.wo_number || 'Job'} · Op ${slot.op_no}`);
-                            }}
-                            className={`w-full rounded-2xl border p-3.5 text-left transition ${
-                              isSel
-                                ? 'border-amber-300 bg-white shadow-sm'
-                                : 'border-white/90 bg-white/75 hover:bg-white'
-                            }`}
-                          >
-                            <div className="text-[11px] font-semibold text-[#78716C]">
-                              {isSel ? 'Active:' : 'Next:'}
-                            </div>
-                            <div className="mt-0.5 truncate text-xs font-bold text-[#1C1917]">
-                              {po?.po_number || wo?.wo_number || 'WO'} · {wo?.part_no || slot.operation_name}
-                            </div>
-                            <div className="mt-0.5 truncate text-[11px] text-[#78716C]">
-                              Op {slot.op_no}: {slot.operation_name}
-                            </div>
-                            <div className="mt-2">
-                              <span
-                                className={`inline-block rounded-full px-2.5 py-0.5 text-[10px] font-bold capitalize ${
-                                  isRunning
-                                    ? 'bg-[#34C759] text-white'
-                                    : slot.status === 'paused'
-                                      ? 'bg-amber-100 text-amber-900'
-                                      : 'bg-stone-200/80 text-stone-700'
-                                }`}
-                              >
-                                {isRunning ? 'Running' : slot.status === 'scheduled' ? 'Queued' : slot.status}
-                              </span>
-                            </div>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-
-                <div className="space-y-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setQaAlertSent(true);
-                      void handleTimerAction('paused');
-                      setDowntimeReason('Gauge / QC Check');
-                      onToast(`QA alert sent for ${activeSlotMachine?.machine_code || 'Station'} — QA inspector notified!`);
-                    }}
-                    className="inline-flex w-full items-center justify-center gap-1.5 rounded-full bg-gradient-to-r from-[#F59E0B] to-[#D97706] px-4 py-3 text-xs font-bold text-white shadow-sm transition hover:brightness-105 active:scale-[0.98]"
-                  >
-                    <AlertTriangle className="h-3.5 w-3.5" />
-                    {qaAlertSent ? 'QA Notified · Call Again' : 'Log Issue / Call QA'}
-                  </button>
-                </div>
-              </div>
-            </div>
-          );
-        })()}
+        {subTab === 'worker' && (
+          <ShopFloorStation
+            companyKey={companyKey}
+            companyName={companyName}
+            currentUserName={currentUserName}
+            state={state}
+            selectedSlotId={selectedSlotId}
+            onSelectSlotId={setSelectedSlotId}
+            activeHeader={activeHeader}
+            activeControlPlanRows={activeControlPlanRows}
+            onRefresh={refresh}
+            onSlotStatusSynced={(slotId, status) => {
+              setState((prev) => ({
+                ...prev,
+                scheduleSlots: prev.scheduleSlots.map((slot) =>
+                  slot.id === slotId ? { ...slot, status } : slot
+                ),
+              }));
+            }}
+            onToast={onToast}
+            onError={onError}
+          />
+        )}
 
         {/* ==================== SUB-TAB 4: MACHINES & CAPACITY MASTER ==================== */}
         {subTab === 'machines' && (

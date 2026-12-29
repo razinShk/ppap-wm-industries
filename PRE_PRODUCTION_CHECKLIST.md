@@ -61,3 +61,4 @@
 - [x] Gantt sub-hour minute formatting (`25m` instead of `0h`), non-overlapping stacked lanes, Sunday/PM blackouts, and GPT-4.1 Timetable Planning Co-Pilot.
 - [x] RFQ delete confirmation, Draft→Won confirmation guard, `localStorage` draft persistence, consistent Unit + Grand Total display, and audit log trail.
 - [x] URL hash tab persistence (`#rfq_quote`, `#factory_os`, etc.) and Admin Dashboard 8h idle session cap.
+- [x] Mobile-first Shop-Floor Execution Station (`ShopFloorStation.tsx`) with sticky bottom footer nav, collapsible Right Shift-Queue Panel Opener, persistent sleep-safe timer, Pass/Fail CTQ history + QA Hold, and PIN-locked Shop-Floor Kiosk Mode.
