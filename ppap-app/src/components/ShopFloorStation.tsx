@@ -825,9 +825,9 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                   </div>
                 </div>
 
-                {/* Batch Progress Bar + Quick +1/+5/+10 Good Pcs (Thumb-Friendly) */}
+                {/* Adjustable Batch Progress Bar + Direct Good/Scrap Controls */}
                 <div className="mb-4 rounded-2xl border border-stone-200/80 bg-[#FAF7F2]/90 p-3">
-                  <div className="mb-1.5 flex items-center justify-between text-xs">
+                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
                     <span className="font-bold text-[#1C1917]">
                       Batch Progress:{' '}
                       <span className="text-emerald-700 tabular-nums">{goodQty}</span> Good ·{' '}
@@ -835,51 +835,101 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     </span>
                     <span className="font-bold text-[#C26D3A] tabular-nums">{progressPct}%</span>
                   </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-stone-200">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-[#34C759] transition-all"
-                      style={{ width: `${progressPct}%` }}
+
+                  {/* Interactive Adjustable Progress Bar (drag 0..batchTarget) */}
+                  <div className="relative flex h-6 items-center">
+                    <div className="pointer-events-none h-2.5 w-full overflow-hidden rounded-full bg-stone-200">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-[#34C759] transition-[width] duration-75"
+                        style={{ width: `${progressPct}%` }}
+                      />
+                    </div>
+                    <input
+                      type="range"
+                      aria-label="Adjust Good pieces count"
+                      min={0}
+                      max={Math.max(0, batchTarget - scrapQty)}
+                      step={1}
+                      value={Math.min(goodQty, Math.max(0, batchTarget - scrapQty))}
+                      onChange={(e) =>
+                        setGoodQty(Math.min(Math.max(0, batchTarget - scrapQty), Math.max(0, Number(e.target.value) || 0)))
+                      }
+                      className="absolute inset-0 h-full w-full cursor-pointer accent-emerald-600 opacity-90"
                     />
                   </div>
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5">
-                    <div className="flex items-center gap-1">
+
+                  {/* Exact Number Input + Decrease/Increase Quick Controls */}
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => adjustGood(-1)}
+                        className="rounded-xl border border-stone-300 bg-white px-2 py-1 text-xs font-bold text-[#1C1917] hover:bg-stone-100 active:scale-95"
+                        title="Decrease Good by 1"
+                      >
+                        −1
+                      </button>
+                      <input
+                        type="number"
+                        aria-label="Exact Good pieces"
+                        min={0}
+                        max={Math.max(0, batchTarget - scrapQty)}
+                        value={goodQty}
+                        onChange={(e) => {
+                          const maxGood = Math.max(0, batchTarget - scrapQty);
+                          const n = Math.max(0, Math.min(maxGood, Math.round(Number(e.target.value) || 0)));
+                          setGoodQty(n);
+                        }}
+                        className="w-14 rounded-xl border border-emerald-300 bg-white px-2 py-1 text-center text-xs font-bold text-emerald-800 tabular-nums outline-none focus:border-emerald-500"
+                      />
                       <button
                         type="button"
                         onClick={() => adjustGood(1)}
-                        className="rounded-xl bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white active:scale-95"
+                        className="rounded-xl bg-emerald-600 px-2 py-1 text-xs font-bold text-white active:scale-95"
                       >
-                        +1 Good
+                        +1
                       </button>
                       <button
                         type="button"
                         onClick={() => adjustGood(5)}
-                        className="rounded-xl bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-900 active:scale-95"
+                        className="rounded-xl bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-900 active:scale-95"
                       >
                         +5
                       </button>
                       <button
                         type="button"
                         onClick={() => adjustGood(10)}
-                        className="rounded-xl bg-emerald-100 px-2.5 py-1.5 text-xs font-bold text-emerald-900 active:scale-95"
+                        className="rounded-xl bg-emerald-100 px-2 py-1 text-xs font-bold text-emerald-900 active:scale-95"
                       >
                         +10
                       </button>
                       <button
                         type="button"
                         onClick={() => setGoodQty(Math.max(0, batchTarget - scrapQty))}
-                        className="rounded-xl border border-emerald-300 bg-white px-2.5 py-1.5 text-xs font-bold text-emerald-800 hover:bg-emerald-50 active:scale-95"
+                        className="rounded-xl border border-emerald-300 bg-white px-2 py-1 text-xs font-bold text-emerald-800 hover:bg-emerald-50 active:scale-95"
                         title="Fill remaining batch quantity as Good"
                       >
                         All ({Math.max(0, batchTarget - scrapQty)})
                       </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => adjustScrap(1)}
-                      className="rounded-xl bg-rose-100 px-2.5 py-1.5 text-xs font-bold text-rose-800 active:scale-95"
-                    >
-                      +1 Scrap
-                    </button>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => adjustScrap(-1)}
+                        className="rounded-xl border border-rose-200 bg-white px-2 py-1 text-xs font-bold text-rose-700 hover:bg-rose-50 active:scale-95"
+                        title="Decrease Scrap by 1"
+                      >
+                        −1
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => adjustScrap(1)}
+                        className="rounded-xl bg-rose-100 px-2 py-1 text-xs font-bold text-rose-800 active:scale-95"
+                      >
+                        +1 Scrap
+                      </button>
+                    </div>
                   </div>
                   {liveCycleMinsPerPc != null && (
                     <div className="mt-1.5 text-[10px] font-medium text-[#78716C] tabular-nums">
