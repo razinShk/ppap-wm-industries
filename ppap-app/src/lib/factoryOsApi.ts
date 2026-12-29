@@ -142,6 +142,25 @@ export async function addMfgMachine(
   return res.machine;
 }
 
+export async function updateMfgMachine(
+  id: string,
+  patch: Partial<
+    Pick<
+      MfgMachine,
+      | 'machine_code'
+      | 'machine_name'
+      | 'machine_type'
+      | 'shift_hours_per_day'
+      | 'efficiency_pct'
+      | 'hourly_rate'
+      | 'status'
+      | 'next_pm_date'
+    >
+  >
+): Promise<void> {
+  await callMfgApi({ action: 'update_machine', id, patch });
+}
+
 export async function deleteMfgMachine(id: string): Promise<void> {
   await callMfgApi({ action: 'delete_machine', id });
 }

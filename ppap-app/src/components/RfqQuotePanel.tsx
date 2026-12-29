@@ -268,11 +268,16 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   const [ppapFee, setPpapFee] = useState<number>(12000);
   const [nreMode, setNreMode] = useState<'upfront' | 'amortized'>('upfront');
 
-  // Tax & Commercial Terms
+  // Tax, FX & Commercial Terms
+  const [fxRate, setFxRate] = useState<number>(84);
   const [taxPct, setTaxPct] = useState<number>(18);
   const [hsnCode, setHsnCode] = useState<string>('8483');
   const [incoterm, setIncoterm] = useState<string>('EXW Plant');
   const [paymentTerms, setPaymentTerms] = useState<string>('Net 30 Days');
+  const [validityDays, setValidityDays] = useState<number>(30);
+  const [quoteNotes, setQuoteNotes] = useState<string>('');
+  const [customBreakQtys, setCustomBreakQtys] = useState<number[]>([50, 150, 500]);
+  const [newBreakInput, setNewBreakInput] = useState<string>('');
 
   const sym = currency === 'INR' ? '₹' : '$';
   const totalNre = fixtureCost + dieCost + gaugeCost + ppapFee;
@@ -310,6 +315,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
       if (d.ppapFee != null) setPpapFee(Number(d.ppapFee));
       if (d.nreMode === 'upfront' || d.nreMode === 'amortized') setNreMode(d.nreMode);
       if (d.taxPct != null) setTaxPct(Number(d.taxPct));
+      if (d.fxRate != null) setFxRate(Math.max(1, Number(d.fxRate) || 84));
+      if (d.validityDays != null) setValidityDays(Math.max(1, Number(d.validityDays) || 30));
+      if (d.quoteNotes != null) setQuoteNotes(String(d.quoteNotes));
+      if (Array.isArray(d.customBreakQtys) && d.customBreakQtys.length > 0) setCustomBreakQtys(d.customBreakQtys);
       if (d.hsnCode) setHsnCode(String(d.hsnCode));
       if (d.incoterm) setIncoterm(String(d.incoterm));
       if (d.paymentTerms) setPaymentTerms(String(d.paymentTerms));
@@ -357,6 +366,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
           ppapFee,
           nreMode,
           taxPct,
+          fxRate,
+          validityDays,
+          quoteNotes,
+          customBreakQtys,
           hsnCode,
           incoterm,
           paymentTerms,
@@ -394,6 +407,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     ppapFee,
     nreMode,
     taxPct,
+    fxRate,
+    validityDays,
+    quoteNotes,
+    customBreakQtys,
     hsnCode,
     incoterm,
     paymentTerms,
@@ -546,7 +563,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     if (matched && Number(matched.hourly_rate) > 0) {
       const baseInr = Number(matched.hourly_rate);
       return {
-        rate: currency === 'USD' ? +(baseInr / 84).toFixed(2) : baseInr,
+        rate: currency === 'USD' ? +(baseInr / Math.max(1, fxRate)).toFixed(2) : baseInr,
         machine: matched,
       };
     }
@@ -616,12 +633,9 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   }
 
   const priceBreakQtys = useMemo(() => {
-    const base = [50, 150, 500];
-    if (!base.includes(rfqQty) && rfqQty > 0) {
-      return [...base, rfqQty].sort((a, b) => a - b);
-    }
-    return base;
-  }, [rfqQty]);
+    const unique = Array.from(new Set([...customBreakQtys.filter((q) => q > 0), ...(rfqQty > 0 ? [rfqQty] : [])]));
+    return unique.sort((a, b) => a - b);
+  }, [customBreakQtys, rfqQty]);
 
   const activeBreakdown = useMemo(
     () => (hasQuote ? computeQuoteForQty(rfqQty) : null),
@@ -743,6 +757,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
           ppapFee,
           nreMode,
           taxPct,
+          fxRate,
+          validityDays,
+          quoteNotes,
+          customBreakQtys,
           hsnCode,
           incoterm,
           paymentTerms,
@@ -795,6 +813,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     if (p.ppapFee != null) setPpapFee(Number(p.ppapFee));
     if (p.nreMode === 'amortized' || p.nreMode === 'upfront') setNreMode(p.nreMode);
     if (p.taxPct != null) setTaxPct(Number(p.taxPct));
+    if (p.fxRate != null) setFxRate(Math.max(1, Number(p.fxRate) || 84));
+    if (p.validityDays != null) setValidityDays(Math.max(1, Number(p.validityDays) || 30));
+    if (p.quoteNotes != null) setQuoteNotes(String(p.quoteNotes));
+    if (Array.isArray(p.customBreakQtys) && p.customBreakQtys.length > 0) setCustomBreakQtys(p.customBreakQtys);
     if (p.hsnCode) setHsnCode(String(p.hsnCode));
     if (p.incoterm) setIncoterm(String(p.incoterm));
     if (p.paymentTerms) setPaymentTerms(String(p.paymentTerms));
@@ -823,7 +845,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     doc.setTextColor(100, 116, 139);
     doc.text('COMMERCIAL QUOTATION & DFM REVIEW', 40, 54);
     doc.text(
-      `Quote No: ${quoteNo} (Rev ${rfqRevision})  |  Date: ${new Date().toLocaleDateString('en-IN')}  |  Valid: 30 Days`,
+      `Quote No: ${quoteNo} (Rev ${rfqRevision})  |  Date: ${new Date().toLocaleDateString('en-IN')}  |  Valid: ${validityDays} Days`,
       40,
       72
     );
@@ -986,7 +1008,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
     doc.setTextColor(120, 113, 108);
     doc.text('Authorized Signatory · Commercial & Estimation', 40, y + 30);
     doc.text(
-      `Terms: ${incoterm} · ${paymentTerms} · Tax ${taxPct}% · Delivery subject to PO confirmation.`,
+      `Terms: ${incoterm} · ${paymentTerms} · Tax ${taxPct}% · Valid ${validityDays} days${quoteNotes ? ` · ${quoteNotes}` : ''}`,
       40,
       816
     );
@@ -1353,7 +1375,15 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                         </option>
                       ))}
                     </select>
-                    <span
+                    <select
+                      value={partInfo.complexity}
+                      onChange={(e) =>
+                        setPartInfo({
+                          ...partInfo,
+                          complexity: e.target.value as 'Low' | 'Medium' | 'High',
+                        })
+                      }
+                      aria-label="Part complexity"
                       className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                         partInfo.complexity === 'High'
                           ? 'bg-rose-100 text-rose-700'
@@ -1362,8 +1392,10 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                             : 'bg-amber-100 text-amber-800'
                       }`}
                     >
-                      {partInfo.complexity}
-                    </span>
+                      <option value="Low">Low</option>
+                      <option value="Medium">Medium</option>
+                      <option value="High">High</option>
+                    </select>
                   </div>
                 </div>
 
@@ -1378,13 +1410,23 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                       className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-[#1F242D]"
                     />
                   </div>
-                  <div>
-                    <label className="text-[10px] font-semibold text-[#6B7280]">Part No.</label>
-                    <input
-                      value={partInfo.partNo}
-                      onChange={(e) => setPartInfo({ ...partInfo, partNo: e.target.value })}
-                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold text-[#1F242D]"
-                    />
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <div className="col-span-2">
+                      <label className="text-[10px] font-semibold text-[#6B7280]">Part No.</label>
+                      <input
+                        value={partInfo.partNo}
+                        onChange={(e) => setPartInfo({ ...partInfo, partNo: e.target.value })}
+                        className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2 py-1.5 text-xs font-semibold text-[#1F242D]"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-semibold text-[#6B7280]">Drg Rev</label>
+                      <input
+                        value={partInfo.drawingRev}
+                        onChange={(e) => setPartInfo({ ...partInfo, drawingRev: e.target.value })}
+                        className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2 py-1.5 text-center text-xs font-semibold text-[#1F242D]"
+                      />
+                    </div>
                   </div>
                   <div className="col-span-2">
                     <label className="text-[10px] font-semibold text-[#6B7280]">Part Name</label>
@@ -1459,13 +1501,34 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                           ? 'bg-emerald-600 text-white'
                           : 'bg-amber-500 text-white';
                     return (
-                      <div key={idx} className={`rounded-2xl border p-3 ${styles}`}>
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-center gap-1.5">
-                            <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${badge}`}>
-                              {risk.severity}
-                            </span>
-                            <span className="text-xs font-bold">{risk.feature}</span>
+                      <div key={idx} className={`rounded-2xl border p-3 space-y-1.5 ${styles}`}>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                            <select
+                              value={risk.severity}
+                              onChange={(e) =>
+                                setDfmRisks((prev) =>
+                                  prev.map((r, i) =>
+                                    i === idx ? { ...r, severity: e.target.value as RfqDfmRisk['severity'] } : r
+                                  )
+                                )
+                              }
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase ${badge}`}
+                            >
+                              <option value="high">HIGH</option>
+                              <option value="medium">MEDIUM</option>
+                              <option value="low">LOW</option>
+                            </select>
+                            <input
+                              value={risk.feature}
+                              onChange={(e) =>
+                                setDfmRisks((prev) =>
+                                  prev.map((r, i) => (i === idx ? { ...r, feature: e.target.value } : r))
+                                )
+                              }
+                              placeholder="Feature / tolerance"
+                              className="min-w-0 flex-1 rounded-lg bg-white/60 px-2 py-0.5 text-xs font-bold outline-none focus:bg-white"
+                            />
                           </div>
                           <button
                             type="button"
@@ -1476,13 +1539,30 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                             <Trash2 className="h-3 w-3" />
                           </button>
                         </div>
-                        <p className="mt-1 text-[11px] leading-relaxed opacity-90">{risk.risk}</p>
-                        {risk.recommendation && (
-                          <div className="mt-1.5 flex items-start gap-1 text-[11px] font-medium">
-                            <CheckCircle2 className="mt-0.5 h-3 w-3 shrink-0" />
-                            <span>{risk.recommendation}</span>
-                          </div>
-                        )}
+                        <textarea
+                          rows={2}
+                          value={risk.risk}
+                          onChange={(e) =>
+                            setDfmRisks((prev) =>
+                              prev.map((r, i) => (i === idx ? { ...r, risk: e.target.value } : r))
+                            )
+                          }
+                          placeholder="Manufacturing / machining risk…"
+                          className="w-full resize-none rounded-lg bg-white/55 px-2 py-1 text-[11px] leading-snug outline-none focus:bg-white"
+                        />
+                        <div className="flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3 w-3 shrink-0" />
+                          <input
+                            value={risk.recommendation}
+                            onChange={(e) =>
+                              setDfmRisks((prev) =>
+                                prev.map((r, i) => (i === idx ? { ...r, recommendation: e.target.value } : r))
+                              )
+                            }
+                            placeholder="Recommended tooling / fixture / inspection control…"
+                            className="min-w-0 flex-1 rounded-lg bg-white/55 px-2 py-1 text-[11px] font-medium outline-none focus:bg-white"
+                          />
+                        </div>
                       </div>
                     );
                   })}
@@ -1613,11 +1693,23 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                           </div>
                         </div>
 
-                        {op.toolingNote && (
-                          <div className="mt-1.5 text-[10px] text-[#6B7280]">
-                            Tooling: <span className="font-medium text-[#374151]">{op.toolingNote}</span>
-                          </div>
-                        )}
+                        <div className="mt-2 flex items-center gap-2">
+                          <input
+                            value={op.toolingNote}
+                            onChange={(e) => updateOp(op.id, { toolingNote: e.target.value })}
+                            placeholder="Tooling / fixture note (e.g. CNMG + boring bar)…"
+                            className="min-w-0 flex-1 rounded-lg border border-[#E5DDD2] bg-[#FAF7F2]/70 px-2 py-1 text-[10px] text-[#374151] outline-none focus:bg-white"
+                          />
+                          <label className="inline-flex shrink-0 cursor-pointer items-center gap-1 text-[10px] font-semibold text-[#6B7280]">
+                            <input
+                              type="checkbox"
+                              checked={op.outsourced}
+                              onChange={(e) => updateOp(op.id, { outsourced: e.target.checked })}
+                              className="h-3 w-3 accent-[#C26D3A]"
+                            />
+                            Outsource
+                          </label>
+                        </div>
                       </div>
                     );
                   })}
@@ -1637,7 +1729,8 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                         type="button"
                         onClick={() => {
                           if (cur === currency) return;
-                          const factor = cur === 'USD' ? 1 / 84 : 84;
+                          const rate = Math.max(1, fxRate || 84);
+                          const factor = cur === 'USD' ? 1 / rate : rate;
                           setCurrency(cur);
                           setMaterialRatePerKg(+(materialRatePerKg * factor).toFixed(2));
                           setOutsourceCostPerPc(+(outsourceCostPerPc * factor).toFixed(2));
@@ -1870,6 +1963,36 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
                       ))}
                     </select>
                   </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">FX Rate (₹ / $)</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="1"
+                      value={fxRate}
+                      onChange={(e) => setFxRate(Math.max(1, Number(e.target.value) || 84))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Quote Validity (days)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={validityDays}
+                      onChange={(e) => setValidityDays(Math.max(1, Number(e.target.value) || 30))}
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs font-semibold"
+                    />
+                  </div>
+                  <div className="col-span-2">
+                    <label className="text-[10px] font-semibold text-[#6B7280]">Special Notes / PDF Remarks</label>
+                    <input
+                      value={quoteNotes}
+                      onChange={(e) => setQuoteNotes(e.target.value)}
+                      placeholder="e.g. Forging MTC & PPAP Level 3 included…"
+                      className="mt-0.5 w-full rounded-xl border border-[#E5DDD2] bg-white/90 px-2.5 py-1.5 text-xs"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -2040,41 +2163,78 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
 
                   {/* Multi-Quantity Price Breaks */}
                   <div className={`${GLASS_CARD} p-4`}>
-                    <div className="mb-2.5 flex items-center justify-between">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
                       <h3 className="text-xs font-bold tracking-wide text-[#1F242D] uppercase">
                         Multi-Qty Price Breaks
                       </h3>
-                      <span className="text-[10px] text-[#6B7280]">Click to select qty</span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min="1"
+                          value={newBreakInput}
+                          onChange={(e) => setNewBreakInput(e.target.value)}
+                          placeholder="+ Qty"
+                          className="w-16 rounded-lg border border-[#E5DDD2] bg-white px-2 py-0.5 text-[10px] font-semibold outline-none focus:border-[#C26D3A]"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const n = Math.round(Number(newBreakInput));
+                            if (n > 0 && !customBreakQtys.includes(n)) {
+                              setCustomBreakQtys((prev) => [...prev, n].sort((a, b) => a - b));
+                            }
+                            setNewBreakInput('');
+                          }}
+                          className="rounded-lg bg-[#C26D3A]/15 px-2 py-0.5 text-[10px] font-bold text-[#A35629] hover:bg-[#C26D3A]/25"
+                        >
+                          Add
+                        </button>
+                      </div>
                     </div>
                     <div className="space-y-2">
                       {breakQuotes.map((bq) => {
                         const isSelected = bq.qty === rfqQty;
+                        const canRemove = customBreakQtys.includes(bq.qty) && customBreakQtys.length > 1;
                         return (
-                          <button
+                          <div
                             key={bq.qty}
-                            type="button"
-                            onClick={() => setRfqQty(bq.qty)}
-                            className={`flex w-full items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left transition ${
+                            className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 transition ${
                               isSelected
                                 ? 'border-[#C26D3A] bg-[#C26D3A]/10 shadow-2xs'
                                 : 'border-[#ECE4D9] bg-white/80 hover:bg-white'
                             }`}
                           >
-                            <div>
-                              <div className="text-xs font-bold text-[#1F242D]">{bq.qty} pcs</div>
-                              <div className="text-[10px] text-[#6B7280]">
-                                Ship: {fmtDate(bq.atp?.estimatedShipDate)} · {bq.atp?.totalMachiningHours ?? 0}h
+                            <button
+                              type="button"
+                              onClick={() => setRfqQty(bq.qty)}
+                              className="flex min-w-0 flex-1 items-center justify-between text-left"
+                            >
+                              <div>
+                                <div className="text-xs font-bold text-[#1F242D]">{bq.qty} pcs</div>
+                                <div className="text-[10px] text-[#6B7280]">
+                                  Ship: {fmtDate(bq.atp?.estimatedShipDate)} · {bq.atp?.totalMachiningHours ?? 0}h
+                                </div>
                               </div>
-                            </div>
-                            <div className="text-right">
-                              <div className="text-xs font-extrabold text-[#C26D3A]">
-                                {fmtMoney(bq.unitPrice)} /pc
+                              <div className="text-right">
+                                <div className="text-xs font-extrabold text-[#C26D3A]">
+                                  {fmtMoney(bq.unitPrice)} /pc
+                                </div>
+                                <div className="text-[10px] font-medium text-[#4B5563]">
+                                  Grand {fmtMoney(bq.grandTotal)}
+                                </div>
                               </div>
-                              <div className="text-[10px] font-medium text-[#4B5563]">
-                                Grand {fmtMoney(bq.grandTotal)}
-                              </div>
-                            </div>
-                          </button>
+                            </button>
+                            {canRemove && (
+                              <button
+                                type="button"
+                                onClick={() => setCustomBreakQtys((prev) => prev.filter((q) => q !== bq.qty))}
+                                className="rounded-lg p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                                title="Remove price break"
+                              >
+                                <X className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                         );
                       })}
                     </div>

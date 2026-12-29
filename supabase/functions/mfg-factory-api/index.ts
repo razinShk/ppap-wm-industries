@@ -159,6 +159,31 @@ Deno.serve(async (req: Request) => {
       return jsonResp({ machine: data });
     }
 
+    if (action === "update_machine") {
+      const id = String(body.id || "");
+      const patch = body.patch || {};
+      const allowed: Record<string, unknown> = {};
+      for (const k of [
+        "machine_code",
+        "machine_name",
+        "machine_type",
+        "shift_hours_per_day",
+        "efficiency_pct",
+        "hourly_rate",
+        "status",
+        "next_pm_date",
+      ]) {
+        if (patch[k] !== undefined) allowed[k] = patch[k];
+      }
+      const { error } = await db
+        .from("mfg_machines")
+        .update(allowed)
+        .eq("id", id)
+        .eq("company_key", companyKey);
+      if (error) throw error;
+      return jsonResp({ ok: true });
+    }
+
     if (action === "delete_machine") {
       const id = String(body.id || "");
       const { error } = await db

@@ -35,8 +35,10 @@ import {
   seedStarterMachines,
   simulateOrderAtp,
   simulateWhatIfTimetable,
+  updateMfgMachine,
   updatePurchaseOrder,
   type FactoryOsState,
+  type MfgMachine,
   type MfgPurchaseOrder,
   type PlannedOperationInput,
   type WhatIfImpactResult,
@@ -1243,13 +1245,53 @@ export const FactoryOsPanel: React.FC<Props> = ({
                       {state.purchaseOrders.map((po) => (
                         <tr key={po.id} className="border-b border-stone-100">
                           <td className="py-2 px-2 font-bold text-[#1C1917]">{po.po_number}</td>
-                          <td className="py-2 px-2 text-[#78716C]">{po.customer_name}</td>
+                          <td className="py-2 px-2">
+                            <input
+                              defaultValue={po.customer_name}
+                              onBlur={async (e) => {
+                                const val = e.target.value.trim();
+                                if (val && val !== po.customer_name) {
+                                  await updatePurchaseOrder(po.id, { customer_name: val });
+                                  await refresh();
+                                  onToast(`Updated customer for ${po.po_number}`);
+                                }
+                              }}
+                              className="w-36 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-[#57534E] hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                            />
+                          </td>
                           <td className="py-2 px-2 font-semibold">
                             {po.part_no} {po.part_name ? `· ${po.part_name}` : ''}
                           </td>
-                          <td className="py-2 px-2 tabular-nums">{po.quantity}</td>
+                          <td className="py-2 px-2 tabular-nums">
+                            <input
+                              type="number"
+                              min={1}
+                              defaultValue={po.quantity}
+                              onBlur={async (e) => {
+                                const n = Math.max(1, Math.round(Number(e.target.value) || po.quantity));
+                                if (n !== po.quantity) {
+                                  await updatePurchaseOrder(po.id, { quantity: n });
+                                  await refresh();
+                                  onToast(`Updated quantity for ${po.po_number} to ${n}`);
+                                }
+                              }}
+                              className="w-16 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold tabular-nums hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                            />
+                          </td>
                           <td className="py-2 px-2 font-bold text-[#C26D3A] tabular-nums">
-                            {po.promised_ship_date || '—'}
+                            <input
+                              type="date"
+                              defaultValue={po.promised_ship_date || ''}
+                              onBlur={async (e) => {
+                                const val = e.target.value;
+                                if (val && val !== po.promised_ship_date) {
+                                  await updatePurchaseOrder(po.id, { promised_ship_date: val });
+                                  await refresh();
+                                  onToast(`Updated ship date for ${po.po_number}`);
+                                }
+                              }}
+                              className="rounded-lg border border-transparent bg-transparent px-1 py-0.5 text-xs font-bold text-[#C26D3A] hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                            />
                           </td>
                           <td className="py-2 px-2">
                             <select
@@ -1381,14 +1423,16 @@ export const FactoryOsPanel: React.FC<Props> = ({
             </form>
 
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+              <table className="w-full min-w-[820px] border-collapse text-left text-xs">
                 <thead>
                   <tr className="border-b border-stone-200 text-[11px] font-bold uppercase text-[#78716C]">
                     <th className="py-2 px-2">Code</th>
                     <th className="py-2 px-2">Machine Name</th>
                     <th className="py-2 px-2">Type</th>
-                    <th className="py-2 px-2">Shift Capacity</th>
+                    <th className="py-2 px-2">Rate (₹/hr)</th>
+                    <th className="py-2 px-2">Shift (h/d)</th>
                     <th className="py-2 px-2">OEE %</th>
+                    <th className="py-2 px-2">Next PM</th>
                     <th className="py-2 px-2">Status</th>
                     <th className="py-2 px-2 text-center">Del</th>
                   </tr>
@@ -1396,20 +1440,124 @@ export const FactoryOsPanel: React.FC<Props> = ({
                 <tbody>
                   {state.machines.map((m) => (
                     <tr key={m.id} className="border-b border-stone-100">
-                      <td className="py-2.5 px-2 font-bold text-[#1C1917]">{m.machine_code}</td>
-                      <td className="py-2.5 px-2 font-semibold">{m.machine_name}</td>
-                      <td className="py-2.5 px-2 text-[#78716C]">{m.machine_type}</td>
-                      <td className="py-2.5 px-2 tabular-nums">{m.shift_hours_per_day} hrs / day</td>
-                      <td className="py-2.5 px-2 font-semibold text-emerald-700 tabular-nums">{m.efficiency_pct}%</td>
-                      <td className="py-2.5 px-2">
-                        <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800">
-                          {m.status}
-                        </span>
+                      <td className="py-2 px-2 font-bold text-[#1C1917]">{m.machine_code}</td>
+                      <td className="py-2 px-2">
+                        <input
+                          defaultValue={m.machine_name}
+                          onBlur={async (e) => {
+                            const val = e.target.value.trim();
+                            if (val && val !== m.machine_name) {
+                              await updateMfgMachine(m.id, { machine_name: val });
+                              await refresh();
+                              onToast(`Updated ${m.machine_code} name`);
+                            }
+                          }}
+                          className="w-40 rounded-lg border border-transparent bg-transparent px-1.5 py-1 text-xs font-semibold hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
+                        />
                       </td>
-                      <td className="py-2.5 px-2 text-center">
+                      <td className="py-2 px-2">
+                        <select
+                          value={m.machine_type}
+                          onChange={async (e) => {
+                            await updateMfgMachine(m.id, { machine_type: e.target.value });
+                            await refresh();
+                            onToast(`Updated ${m.machine_code} type`);
+                          }}
+                          className="rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-[#57534E]"
+                        >
+                          <option value="CNC Turning">CNC Turning</option>
+                          <option value="HMC Milling">HMC Milling</option>
+                          <option value="VMC / Drilling">VMC / Drilling</option>
+                          <option value="Cylindrical Grinding">Cylindrical Grinding</option>
+                          <option value="Heat Treatment">Heat Treatment</option>
+                        </select>
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={0}
+                          defaultValue={m.hourly_rate}
+                          onBlur={async (e) => {
+                            const n = Math.max(0, Number(e.target.value) || 0);
+                            if (n !== m.hourly_rate) {
+                              await updateMfgMachine(m.id, { hourly_rate: n });
+                              await refresh();
+                              onToast(`Updated ${m.machine_code} hourly rate to ₹${n}/hr`);
+                            }
+                          }}
+                          className="w-20 rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold tabular-nums focus:border-[#C26D3A] focus:outline-none"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={4}
+                          max={24}
+                          defaultValue={m.shift_hours_per_day}
+                          onBlur={async (e) => {
+                            const n = Math.max(4, Math.min(24, Number(e.target.value) || 16));
+                            if (n !== m.shift_hours_per_day) {
+                              await updateMfgMachine(m.id, { shift_hours_per_day: n });
+                              await refresh();
+                              onToast(`Updated ${m.machine_code} shift to ${n}h/d`);
+                            }
+                          }}
+                          className="w-16 rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs tabular-nums focus:border-[#C26D3A] focus:outline-none"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="number"
+                          min={40}
+                          max={100}
+                          defaultValue={m.efficiency_pct}
+                          onBlur={async (e) => {
+                            const n = Math.max(40, Math.min(100, Number(e.target.value) || 85));
+                            if (n !== m.efficiency_pct) {
+                              await updateMfgMachine(m.id, { efficiency_pct: n });
+                              await refresh();
+                              onToast(`Updated ${m.machine_code} OEE to ${n}%`);
+                            }
+                          }}
+                          className="w-16 rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs font-semibold text-emerald-700 tabular-nums focus:border-[#C26D3A] focus:outline-none"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <input
+                          type="date"
+                          defaultValue={m.next_pm_date ? m.next_pm_date.slice(0, 10) : ''}
+                          onBlur={async (e) => {
+                            const val = e.target.value || null;
+                            if (val !== (m.next_pm_date ? m.next_pm_date.slice(0, 10) : null)) {
+                              await updateMfgMachine(m.id, { next_pm_date: val });
+                              await refresh();
+                              onToast(`Updated ${m.machine_code} PM schedule`);
+                            }
+                          }}
+                          className="rounded-lg border border-stone-200 bg-white px-1.5 py-1 text-[11px] tabular-nums focus:border-[#C26D3A] focus:outline-none"
+                        />
+                      </td>
+                      <td className="py-2 px-2">
+                        <select
+                          value={m.status}
+                          onChange={async (e) => {
+                            await updateMfgMachine(m.id, { status: e.target.value as MfgMachine['status'] });
+                            await refresh();
+                            onToast(`Updated ${m.machine_code} status`);
+                          }}
+                          className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold capitalize text-emerald-800"
+                        >
+                          <option value="idle">Idle</option>
+                          <option value="running">Running</option>
+                          <option value="maintenance">Maintenance</option>
+                          <option value="offline">Offline</option>
+                        </select>
+                      </td>
+                      <td className="py-2 px-2 text-center">
                         <button
                           type="button"
                           onClick={async () => {
+                            if (!window.confirm(`Remove machine ${m.machine_code} (${m.machine_name})?`)) return;
                             await deleteMfgMachine(m.id);
                             await refresh();
                             onToast(`Removed ${m.machine_code}`);
