@@ -1907,121 +1907,161 @@ export default function App() {
 
   const numberedBalloonCount = balloons.filter((b) => !b.isVisual).length;
 
-  const sidebarItems: Array<{
-    id: 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
-    stepNum?: string;
-    label: string;
-    shortLabel: string;
-    badge?: string;
-    icon: React.ComponentType<{ className?: string }>;
-    accent?: 'blue' | 'emerald' | 'slate';
+  const sidebarGroups: Array<{
+    groupLabel: string;
+    items: Array<{
+      id: 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+      stepNum?: string;
+      label: string;
+      shortLabel: string;
+      badge?: string;
+      icon: React.ComponentType<{ className?: string }>;
+      accent?: 'blue' | 'emerald' | 'slate';
+    }>;
   }> = [
     {
-      id: 'rfq_quote',
-      label: 'RFQ Quote Agent',
-      shortLabel: 'RFQ Quote',
-      badge: 'QUOTE',
-      icon: ReceiptText,
-      accent: 'emerald',
+      groupLabel: 'Sales & Planning',
+      items: [
+        {
+          id: 'rfq_quote',
+          label: 'RFQ & Quotes',
+          shortLabel: 'RFQ Quote',
+          badge: 'QUOTE',
+          icon: ReceiptText,
+          accent: 'emerald',
+        },
+        {
+          id: 'factory_os',
+          label: 'Factory OS',
+          shortLabel: 'Factory OS',
+          badge: 'OS',
+          icon: Factory,
+          accent: 'emerald',
+        },
+      ],
     },
     {
-      id: 'factory_os',
-      label: 'Factory OS (PO & Machines)',
-      shortLabel: 'Factory OS',
-      badge: 'OS',
-      icon: Factory,
-      accent: 'emerald',
+      groupLabel: 'Quality & PPAP',
+      items: [
+        {
+          id: 'auto_ppap',
+          label: 'Auto PPAP (1-Step)',
+          shortLabel: 'Auto PPAP',
+          badge: 'AUTO',
+          icon: Zap,
+          accent: 'emerald',
+        },
+        {
+          id: 'drawing',
+          stepNum: '1',
+          label: '1. Drawing & Balloons',
+          shortLabel: 'Drawing & Balloons',
+          badge: String(numberedBalloonCount),
+          icon: Crosshair,
+          accent: 'blue',
+        },
+        {
+          id: 'pfd',
+          stepNum: '2',
+          label: '2. Process Flow',
+          shortLabel: 'Process Flow & Ops',
+          badge: `${processSteps.length} ops`,
+          icon: GitBranch,
+          accent: 'blue',
+        },
+        {
+          id: 'pfmea_cp',
+          stepNum: '3',
+          label: '3. PFMEA & Control Plan',
+          shortLabel: 'PFMEA & Control Plan',
+          badge: `${pfmeaRows.length}/${controlPlanRows.length}`,
+          icon: ShieldAlert,
+          accent: 'blue',
+        },
+        {
+          id: 'package',
+          stepNum: '4',
+          label: '4. Complete PPAP',
+          shortLabel: 'Complete PPAP',
+          icon: FileCheck2,
+          accent: 'blue',
+        },
+        {
+          id: 'compare',
+          label: 'Compare PPAP',
+          shortLabel: 'Compare',
+          icon: GitCompare,
+          accent: 'slate',
+        },
+        {
+          id: 'pfd_lab',
+          label: 'Auto PFD (Lab)',
+          shortLabel: 'Auto PFD Lab',
+          badge: 'LAB',
+          icon: FlaskConical,
+          accent: 'slate',
+        },
+      ],
     },
     {
-      id: 'auto_ppap',
-      label: 'Auto PPAP (1-Step)',
-      shortLabel: 'Auto PPAP',
-      badge: 'AUTO',
-      icon: Zap,
-      accent: 'emerald',
-    },
-    {
-      id: 'pfd_lab',
-      label: 'Auto PFD (Testing)',
-      shortLabel: 'Auto PFD Lab',
-      badge: 'LAB',
-      icon: FlaskConical,
-      accent: 'slate',
-    },
-    {
-      id: 'drawing',
-      stepNum: '1',
-      label: '1. Drawing & Balloons',
-      shortLabel: 'Drawing & Balloons',
-      badge: String(numberedBalloonCount),
-      icon: Crosshair,
-      accent: 'blue',
-    },
-    {
-      id: 'pfd',
-      stepNum: '2',
-      label: '2. Process Flow & Op Mapping',
-      shortLabel: 'Process Flow & Ops',
-      badge: `${processSteps.length} ops`,
-      icon: GitBranch,
-      accent: 'blue',
-    },
-    {
-      id: 'pfmea_cp',
-      stepNum: '3',
-      label: '3. PFMEA & Control Plan',
-      shortLabel: 'PFMEA & Control Plan',
-      badge: `${pfmeaRows.length}/${controlPlanRows.length}`,
-      icon: ShieldAlert,
-      accent: 'blue',
-    },
-    {
-      id: 'package',
-      stepNum: '4',
-      label: '4. Complete PPAP (PSW / SPC / MSA)',
-      shortLabel: 'Complete PPAP',
-      icon: FileCheck2,
-      accent: 'blue',
-    },
-    {
-      id: 'kb',
-      stepNum: '5',
-      label: '5. Knowledge Base',
-      shortLabel: 'Knowledge Base',
-      badge: String(instruments.length),
-      icon: Database,
-      accent: 'blue',
-    },
-    {
-      id: 'compare',
-      stepNum: '6',
-      label: '6. Compare',
-      shortLabel: 'Compare',
-      icon: GitCompare,
-      accent: 'emerald',
+      groupLabel: 'Plant Setup',
+      items: [
+        {
+          id: 'kb',
+          label: 'Knowledge Base',
+          shortLabel: 'Knowledge Base',
+          badge: String(instruments.length),
+          icon: Database,
+          accent: 'slate',
+        },
+      ],
     },
     ...(isAdmin
       ? [
           {
-            id: 'admin' as const,
-            label: 'Admin Dashboard',
-            shortLabel: 'Admin Dashboard',
-            icon: Activity,
-            accent: 'slate' as const,
+            groupLabel: 'System',
+            items: [
+              {
+                id: 'admin' as const,
+                label: 'Admin & Telemetry',
+                shortLabel: 'Admin Dashboard',
+                icon: Activity,
+                accent: 'slate' as const,
+              },
+            ],
           },
         ]
       : []),
   ];
 
   return (
-    <div className="flex h-[100dvh] overflow-hidden bg-[#F4F7FB]">
-      {/* Collapsible Dark Navy Left Sidebar (Desktop) */}
+    <div className="flex h-[100dvh] overflow-hidden bg-[#F8F7F4]">
+      {/* Collapsible Dark Charcoal Left Sidebar (Desktop) */}
       <aside
-        aria-label="PPAP Navigation Sidebar"
-        className={`relative z-20 hidden shrink-0 flex-col bg-[#0F172A] text-slate-300 transition-[width] duration-200 ease-out md:flex ${
+        aria-label="Manufacturing OS Navigation Sidebar"
+        className={`relative z-20 hidden shrink-0 flex-col bg-[#111318] text-zinc-300 transition-[width] duration-200 ease-out md:flex ${
           sidebarCollapsed ? 'w-[68px]' : 'w-64'
         }`}
       >
+        {/* Brand Header */}
+        <div
+          className={`flex h-14 shrink-0 items-center border-b border-white/10 ${
+            sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-4'
+          }`}
+        >
+          <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-white text-[#111318]">
+            <Factory className="h-4 w-4" />
+          </div>
+          {!sidebarCollapsed && (
+            <div className="min-w-0">
+              <div className="truncate text-xs font-semibold tracking-tight text-white">
+                {plantSettings?.supplier_name || (isWmProfile ? 'WM Industries' : 'Manufacturing OS')}
+              </div>
+              <div className="truncate text-[10px] text-zinc-400">Manufacturing OS &amp; PPAP</div>
+            </div>
+          )}
+        </div>
+
         {/* Circular Collapse / Expand Edge Handle */}
         <button
           type="button"
@@ -2029,7 +2069,7 @@ export default function App() {
           aria-expanded={!sidebarCollapsed}
           aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          className="absolute -right-3 top-4 z-30 flex h-6 w-6 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 shadow-sm transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500"
+          className="absolute -right-3 top-4 z-30 flex h-6 w-6 items-center justify-center rounded-full border border-[#EAE6DE] bg-white text-zinc-600 shadow-sm transition-colors hover:bg-[#FAF9F6] hover:text-zinc-900"
         >
           {sidebarCollapsed ? (
             <ChevronRight className="h-3.5 w-3.5" />
@@ -2038,91 +2078,89 @@ export default function App() {
           )}
         </button>
 
-        {/* Workflow Steps Vertical Navigation */}
+        {/* Lifecycle-Grouped Vertical Navigation */}
         <nav
-          aria-label="PPAP Workflow Steps"
-          className="flex flex-1 flex-col gap-1.5 overflow-y-auto px-2.5 pt-14 pb-4"
+          aria-label="Manufacturing OS Sections"
+          className="flex flex-1 flex-col gap-4 overflow-y-auto px-2.5 py-4"
         >
-          {!sidebarCollapsed && (
-            <div className="mb-1 px-2 text-[10px] font-semibold tracking-wider text-slate-500 uppercase">
-              PPAP Workflow
-            </div>
-          )}
-
-          {sidebarItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeTab === item.id;
-            const activeIconColor =
-              item.accent === 'emerald'
-                ? 'text-emerald-600'
-                : item.accent === 'slate'
-                  ? 'text-slate-900'
-                  : 'text-blue-600';
-            const activeBadgeCls =
-              item.accent === 'emerald'
-                ? 'bg-emerald-100 text-emerald-700'
-                : 'bg-blue-100 text-blue-700';
-
-            const tourIdMap: Partial<Record<typeof item.id, string>> = {
-              drawing: 'step-drawing',
-              pfd: 'step-pfd',
-              pfmea_cp: 'step-pfmea',
-              package: 'step-package',
-            };
-
-            return (
-              <button
-                key={item.id}
-                type="button"
-                data-tour={tourIdMap[item.id]}
-                onClick={() => setActiveTab(item.id)}
-                title={item.badge ? `${item.label} (${item.badge})` : item.label}
-                aria-current={isActive ? 'page' : undefined}
-                className={`group relative flex items-center rounded-xl transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-400 ${
-                  sidebarCollapsed
-                    ? 'mx-auto h-11 w-11 justify-center'
-                    : 'w-full justify-between gap-2.5 px-3 py-2.5 text-left'
-                } ${
-                  isActive
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-400 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <Icon
-                    className={`h-[18px] w-[18px] shrink-0 ${
-                      isActive ? activeIconColor : 'text-slate-400 group-hover:text-white'
-                    }`}
-                  />
-                  {!sidebarCollapsed && (
-                    <span className="truncate text-xs font-semibold">{item.label}</span>
-                  )}
+          {sidebarGroups.map((group, gIdx) => (
+            <div key={group.groupLabel} className="space-y-1">
+              {!sidebarCollapsed ? (
+                <div className="mb-1 px-2.5 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+                  {group.groupLabel}
                 </div>
+              ) : (
+                gIdx > 0 && <div className="mx-2 my-1.5 h-px bg-white/10" />
+              )}
 
-                {!sidebarCollapsed && item.badge && (
-                  <span
-                    className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                      isActive ? activeBadgeCls : 'bg-white/10 text-slate-300'
-                    }`}
-                  >
-                    {item.badge}
-                  </span>
-                )}
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
 
-                {sidebarCollapsed && item.badge && (
-                  <span
-                    className={`absolute -top-0.5 -right-0.5 min-w-[18px] rounded-full px-1 py-px text-center text-[9px] font-bold leading-tight ${
+                const tourIdMap: Partial<Record<typeof item.id, string>> = {
+                  drawing: 'step-drawing',
+                  pfd: 'step-pfd',
+                  pfmea_cp: 'step-pfmea',
+                  package: 'step-package',
+                };
+
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    data-tour={tourIdMap[item.id]}
+                    onClick={() => setActiveTab(item.id)}
+                    title={item.badge ? `${item.label} (${item.badge})` : item.label}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`group relative flex items-center rounded-xl transition-colors ${
+                      sidebarCollapsed
+                        ? 'mx-auto h-10 w-10 justify-center'
+                        : 'w-full justify-between gap-2 px-3 py-2 text-left'
+                    } ${
                       isActive
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-slate-700 text-slate-200 ring-1 ring-[#0F172A]'
+                        ? 'bg-white text-[#18181B] shadow-xs'
+                        : 'text-zinc-400 hover:bg-white/8 hover:text-white'
                     }`}
                   >
-                    {item.badge.replace(' ops', '')}
-                  </span>
-                )}
-              </button>
-            );
-          })}
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <Icon
+                        className={`h-[17px] w-[17px] shrink-0 ${
+                          isActive ? 'text-[#18181B]' : 'text-zinc-400 group-hover:text-white'
+                        }`}
+                      />
+                      {!sidebarCollapsed && (
+                        <span className="truncate text-xs font-medium">{item.label}</span>
+                      )}
+                    </div>
+
+                    {!sidebarCollapsed && item.badge && (
+                      <span
+                        className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                          isActive
+                            ? 'bg-[#F4F2ED] text-[#18181B]'
+                            : 'bg-white/8 text-zinc-400'
+                        }`}
+                      >
+                        {item.badge}
+                      </span>
+                    )}
+
+                    {sidebarCollapsed && item.badge && (
+                      <span
+                        className={`absolute -top-0.5 -right-0.5 min-w-[16px] rounded-full px-1 py-px text-center text-[9px] font-bold leading-tight ${
+                          isActive
+                            ? 'bg-[#18181B] text-white'
+                            : 'bg-zinc-700 text-zinc-200 ring-1 ring-[#111318]'
+                        }`}
+                      >
+                        {item.badge.replace(' ops', '')}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          ))}
         </nav>
 
         {/* Bottom Guided Demo + Account Area */}

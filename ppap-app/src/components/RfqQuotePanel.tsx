@@ -75,7 +75,7 @@ const RFQ_STATUSES: Array<{ value: MfgRfqStatus; label: string; cls: string }> =
 ];
 
 const GLASS_CARD =
-  'rounded-[22px] border border-white/85 bg-white/75 backdrop-blur-xl shadow-[0_8px_30px_rgba(120,96,72,0.08)]';
+  'rounded-2xl border border-[#EAE6DE] bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]';
 
 const SAMPLE_RFQ_RESULT: RfqAnalysisResult = {
   partInfo: {
@@ -1094,7 +1094,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
   }
 
   return (
-    <div className="relative flex h-full flex-col overflow-hidden bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] text-[#1F242D]">
+    <div className="relative flex h-full flex-col overflow-hidden bg-[#F8F7F4] text-[#18181B]">
       {/* Hidden File Input (supports multi-page PDF or up to 5 images) */}
       <input
         ref={fileInputRef}
@@ -1108,31 +1108,23 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
         }}
       />
 
-      {/* Top Glass Header */}
-      <div className="shrink-0 border-b border-white/70 bg-white/55 px-4 py-3 backdrop-blur-xl md:px-6">
+      {/* Concept A — Slim Minimal Header */}
+      <div className="shrink-0 border-b border-[#EAE6DE] bg-white px-5 py-3.5 md:px-7">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-[#C26D3A] to-[#D9824E] text-white shadow-md shadow-[#C26D3A]/20">
-              <ReceiptText className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-base font-bold tracking-tight text-[#1F242D]">
-                  RFQ Quote Agent · {companyName}
-                </h1>
-                <span className="rounded-full border border-[#C26D3A]/25 bg-[#C26D3A]/10 px-2.5 py-0.5 text-[10px] font-semibold text-[#A35629]">
-                  Multi-Page DFM + Live Capacity
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-[17px] font-semibold tracking-tight text-[#18181B]">
+                {companyName} · RFQ &amp; Quotes
+              </h1>
+              {factoryState && (
+                <span className="rounded-full bg-[#F4F2ED] px-2.5 py-0.5 text-[11px] font-medium text-[#52525B]">
+                  {factoryState.machines.length} Machines · {factoryState.benchmarks.length} Benchmarks
                 </span>
-                {factoryState && (
-                  <span className="rounded-full border border-emerald-200 bg-emerald-50/90 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-700">
-                    {factoryState.machines.length} Machines · {factoryState.benchmarks.length} Benchmarks
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-[#6B7280]">
-                Upload up to 5 drawing sheets (PDF/PNG) for grounded DFM review, NRE + GST costing, revision tracking &amp; capacity-verified ship dates.
-              </p>
+              )}
             </div>
+            <p className="mt-0.5 text-xs text-[#71717A]">
+              Upload 1–5 drawing sheets for DFM review, NRE + GST costing &amp; capacity-verified ship dates.
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1140,7 +1132,7 @@ export const RfqQuotePanel: React.FC<RfqQuotePanelProps> = ({
               type="button"
               disabled={analyzing}
               onClick={() => fileInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-[#C26D3A] to-[#D9824E] px-3.5 py-2 text-xs font-semibold text-white shadow-sm transition hover:brightness-105 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#18181B] px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-zinc-800 disabled:opacity-50"
             >
               {analyzing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Upload className="h-3.5 w-3.5" />}
               Upload Drawing (1–5 pgs)

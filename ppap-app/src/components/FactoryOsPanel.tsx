@@ -65,7 +65,7 @@ interface Props {
 }
 
 const GLASS_CARD =
-  'rounded-2xl border border-white/85 bg-white/75 backdrop-blur-xl shadow-[0_8px_30px_rgba(120,96,72,0.08)]';
+  'rounded-2xl border border-[#EAE6DE] bg-white shadow-[0_1px_2px_rgba(24,24,27,0.03)]';
 
 function formatDateShort(d: Date): string {
   return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
