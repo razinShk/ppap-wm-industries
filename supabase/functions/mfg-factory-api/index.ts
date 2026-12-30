@@ -165,7 +165,13 @@ Deno.serve(async (req: Request) => {
     const userRole = workerRow ? String(workerRow.role || "operator") : "owner";
     const companyKey = workerRow ? workerRow.company_key : deriveCompanyKey(verifiedEmail);
 
-    const OPERATOR_ALLOWED = new Set(["fetch_state", "update_slot_status", "log_worker_time"]);
+    const OPERATOR_ALLOWED = new Set([
+      "fetch_state",
+      "update_slot_status",
+      "log_worker_time",
+      "get_focus_policy",
+      "report_focus_telemetry",
+    ]);
     if (userRole === "operator" && !OPERATOR_ALLOWED.has(action)) {
       return jsonResp({ error: "Forbidden: Operator accounts can only access Shop-Floor Timer actions." }, 403);
     }
@@ -669,6 +675,109 @@ Deno.serve(async (req: Request) => {
         .eq("company_key", companyKey);
       if (error) throw error;
       return jsonResp({ ok: true });
+    }
+
+    const DEFAULT_FOCUS_POLICY = {
+      company_key: companyKey,
+      enabled: true,
+      shift_start: "08:00",
+      shift_end: "17:00",
+      work_days: [1, 2, 3, 4, 5, 6],
+      social_grace_minutes: 10,
+      strict_phone_only: false,
+      allow_whatsapp: true,
+      blocked_packages: [
+        "com.instagram.android",
+        "com.google.android.youtube",
+        "com.facebook.katana",
+        "com.facebook.orca",
+        "com.zhiliaoapp.musically",
+        "com.snapchat.android",
+        "com.twitter.android",
+        "com.reddit.frontpage",
+      ],
+    };
+
+    if (action === "get_focus_policy") {
+      const { data, error } = await db
+        .from("mfg_focus_policies")
+        .select("*")
+        .eq("company_key", companyKey)
+        .maybeSingle();
+      if (error) throw error;
+      return jsonResp({ policy: data || DEFAULT_FOCUS_POLICY });
+    }
+
+    if (action === "save_focus_policy") {
+      const p = body.policy || {};
+      const row = {
+        company_key: companyKey,
+        enabled: p.enabled !== false,
+        shift_start: String(p.shift_start || "08:00"),
+        shift_end: String(p.shift_end || "17:00"),
+        work_days: Array.isArray(p.work_days) ? p.work_days.map(Number) : [1, 2, 3, 4, 5, 6],
+        social_grace_minutes: Math.max(0, Math.min(120, Math.round(Number(p.social_grace_minutes ?? 10)))),
+        strict_phone_only: Boolean(p.strict_phone_only),
+        allow_whatsapp: p.allow_whatsapp !== false,
+        blocked_packages: Array.isArray(p.blocked_packages)
+          ? p.blocked_packages.map(String)
+          : DEFAULT_FOCUS_POLICY.blocked_packages,
+        updated_at: new Date().toISOString(),
+      };
+      const { data, error } = await db
+        .from("mfg_focus_policies")
+        .upsert(row, { onConflict: "company_key" })
+        .select("*")
+        .single();
+      if (error) throw error;
+      return jsonResp({ policy: data });
+    }
+
+    if (action === "report_focus_telemetry") {
+      const t = body.telemetry || {};
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const workerName =
+        String(t.worker_name || workerRow?.worker_name || verifiedEmail.split("@")[0] || "Operator");
+      const row = {
+        company_key: companyKey,
+        worker_email: verifiedEmail,
+        worker_name: workerName,
+        log_date: String(t.log_date || todayIso),
+        social_minutes_today: Math.max(0, Number(t.social_minutes_today) || 0),
+        paused_now: Boolean(t.paused_now),
+        guard_active: t.guard_active !== false,
+        tamper_alert: Boolean(t.tamper_alert),
+        tamper_reason: String(t.tamper_reason || ""),
+        package_breakdown: t.package_breakdown && typeof t.package_breakdown === "object" ? t.package_breakdown : {},
+        device_model: String(t.device_model || ""),
+        last_sync_at: new Date().toISOString(),
+      };
+      const { data, error } = await db
+        .from("mfg_worker_focus_logs")
+        .upsert(row, { onConflict: "company_key,worker_email,log_date" })
+        .select("*")
+        .single();
+      if (error) throw error;
+      return jsonResp({ log: data });
+    }
+
+    if (action === "fetch_focus_overview") {
+      const [polRes, logsRes] = await Promise.all([
+        db.from("mfg_focus_policies").select("*").eq("company_key", companyKey).maybeSingle(),
+        db
+          .from("mfg_worker_focus_logs")
+          .select("*")
+          .eq("company_key", companyKey)
+          .order("log_date", { ascending: false })
+          .order("last_sync_at", { ascending: false })
+          .limit(100),
+      ]);
+      if (polRes.error) throw polRes.error;
+      if (logsRes.error) throw logsRes.error;
+      return jsonResp({
+        policy: polRes.data || DEFAULT_FOCUS_POLICY,
+        logs: logsRes.data || [],
+      });
     }
 
     return jsonResp({ error: `Unknown action: ${action}` }, 400);

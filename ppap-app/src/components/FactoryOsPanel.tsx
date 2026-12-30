@@ -468,65 +468,54 @@ export const FactoryOsPanel: React.FC<Props> = ({
   }
 
   return (
-    <div className="h-full overflow-y-auto bg-gradient-to-br from-[#FAF7F2] via-[#F6F0E7] to-[#EFE7DA] p-4 text-[#1C1917] md:p-6">
-      <div className="mx-auto max-w-7xl space-y-5">
-        {/* Top Frosted Liquid Glass Header + Navigation Pills */}
-        <div className={`${GLASS_CARD} flex flex-wrap items-center justify-between gap-4 px-5 py-4`}>
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-gradient-to-br from-[#D97706] to-[#B45309] text-white shadow-md">
-              <Factory className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-lg font-bold tracking-tight text-[#1C1917]">
-                  Factory OS · {companyName}
-                </h1>
-                <span className="rounded-full bg-amber-100/90 px-2.5 py-0.5 text-[11px] font-semibold text-amber-900">
-                  Isolated Company Workspace
-                </span>
-              </div>
-              <p className="text-xs text-[#78716C]">
-                PO-to-Dispatch Scheduling · Finite-Capacity Machine Calendar · Worker-Calibrated Delivery Dates
-              </p>
-            </div>
+    <div className="h-full overflow-y-auto bg-[#F8F7F4] text-[#18181B]">
+      {/* Concept A — Slim Minimal Header & Underlined Sub-Navigation Bar */}
+      <div className="sticky top-0 z-20 border-b border-[#EAE6DE] bg-white px-5 pt-4 md:px-7">
+        <div className="mx-auto max-w-7xl">
+          <div className="flex items-center justify-between gap-3 pb-3">
+            <h1 className="text-[17px] font-semibold tracking-tight text-[#18181B]">
+              {companyName} · Factory OS
+            </h1>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#EAE6DE] bg-white px-2.5 py-1.5 text-xs font-medium text-[#52525B] transition hover:bg-[#FAF9F6] hover:text-[#18181B]"
+              title="Refresh live schedule"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Refresh</span>
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 rounded-2xl border border-white/80 bg-[#F3EDE4]/80 p-1">
+          <div className="-mb-px flex items-center gap-5 overflow-x-auto">
             {[
-              { id: 'command' as const, label: 'Command & Gantt', icon: CalendarClock },
-              { id: 'po_atp' as const, label: 'New PO & Ship Date', icon: PackageCheck },
-              { id: 'worker' as const, label: 'Shop-Floor Timer', icon: Clock },
-              { id: 'machines' as const, label: `Machines (${state.machines.length})`, icon: Wrench },
-              { id: 'workers' as const, label: `Workers (${state.workers.length})`, icon: Users },
+              { id: 'command' as const, label: 'Command & Gantt' },
+              { id: 'po_atp' as const, label: 'New PO' },
+              { id: 'worker' as const, label: 'Shop-Floor Timer' },
+              { id: 'machines' as const, label: `Machines (${state.machines.length})` },
+              { id: 'workers' as const, label: `Workers (${state.workers.length})` },
             ].map((t) => {
-              const Icon = t.icon;
               const active = subTab === t.id;
               return (
                 <button
                   key={t.id}
                   type="button"
                   onClick={() => setSubTab(t.id)}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-semibold transition-all ${
+                  className={`shrink-0 border-b-2 pb-2.5 text-xs font-medium transition ${
                     active
-                      ? 'bg-white text-[#1C1917] shadow-sm'
-                      : 'text-[#78716C] hover:bg-white/50 hover:text-[#1C1917]'
+                      ? 'border-[#18181B] font-semibold text-[#18181B]'
+                      : 'border-transparent text-[#71717A] hover:text-[#18181B]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5 text-[#C26D3A]" />
                   {t.label}
                 </button>
               );
             })}
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              className="rounded-xl p-2 text-[#78716C] hover:bg-white/70 hover:text-[#1C1917]"
-              title="Refresh live schedule"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
           </div>
         </div>
+      </div>
+
+      <div className="mx-auto max-w-7xl space-y-5 p-4 md:p-6">
 
         {/* Empty Machine Fleet Onboarding Banner */}
         {!loading && state.machines.length === 0 && (
