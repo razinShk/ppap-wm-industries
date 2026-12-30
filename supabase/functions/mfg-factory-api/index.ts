@@ -487,6 +487,21 @@ Deno.serve(async (req: Request) => {
       };
       if (status === "setup" || status === "running") patch.actual_start = new Date().toISOString();
       if (status === "completed") patch.actual_end = new Date().toISOString();
+
+      // Auto-stamp assigned_worker if an operator starts a job that had no worker assigned yet
+      const actingWorkerName = String(workerRow?.worker_name || body.workerName || "").trim();
+      if (actingWorkerName) {
+        const { data: curSlot } = await db
+          .from("mfg_schedule_slots")
+          .select("assigned_worker")
+          .eq("id", slotId)
+          .eq("company_key", companyKey)
+          .maybeSingle();
+        if (curSlot && !String(curSlot.assigned_worker || "").trim()) {
+          patch.assigned_worker = actingWorkerName;
+        }
+      }
+
       const { error } = await db
         .from("mfg_schedule_slots")
         .update(patch)
@@ -564,14 +579,19 @@ Deno.serve(async (req: Request) => {
       });
       if (logErr) throw logErr;
 
+      const slotPatch: Record<string, unknown> = {
+        status: body.markCompleted ? "completed" : "running",
+        actual_start: slot.actual_start || new Date().toISOString(),
+        actual_end: body.markCompleted ? new Date().toISOString() : null,
+        updated_at: new Date().toISOString(),
+      };
+      const actingName = String(workerRow?.worker_name || body.workerName || "").trim();
+      if (actingName && !String(slot.assigned_worker || "").trim()) {
+        slotPatch.assigned_worker = actingName;
+      }
       await db
         .from("mfg_schedule_slots")
-        .update({
-          status: body.markCompleted ? "completed" : "running",
-          actual_start: slot.actual_start || new Date().toISOString(),
-          actual_end: body.markCompleted ? new Date().toISOString() : null,
-          updated_at: new Date().toISOString(),
-        })
+        .update(slotPatch)
         .eq("id", slot.id)
         .eq("company_key", companyKey);
 

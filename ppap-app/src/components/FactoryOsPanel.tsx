@@ -896,24 +896,42 @@ export const FactoryOsPanel: React.FC<Props> = ({
                                 </select>
                               </td>
                               <td className="py-2 px-2">
-                                <input
-                                  list="factory-workers-datalist"
-                                  defaultValue={slot.assigned_worker || ''}
-                                  placeholder="Assign worker…"
-                                  onBlur={async (e) => {
-                                    const val = e.target.value.trim();
-                                    if (val !== (slot.assigned_worker || '')) {
-                                      await assignScheduleSlot({ slotId: slot.id, assignedWorker: val });
-                                      await refresh();
-                                      onToast(
-                                        val
-                                          ? `Assigned ${val} to Op ${slot.op_no}`
-                                          : `Cleared worker on Op ${slot.op_no}`
-                                      );
-                                    }
+                                <select
+                                  value={slot.assigned_worker || ''}
+                                  onChange={async (e) => {
+                                    const val = e.target.value;
+                                    setState((prev) => ({
+                                      ...prev,
+                                      scheduleSlots: prev.scheduleSlots.map((x) =>
+                                        x.id === slot.id ? { ...x, assigned_worker: val } : x
+                                      ),
+                                    }));
+                                    await assignScheduleSlot({ slotId: slot.id, assignedWorker: val });
+                                    await refresh();
+                                    onToast(
+                                      val
+                                        ? `Assigned ${val} to Op ${slot.op_no} — synced to mobile app.`
+                                        : `Cleared worker on Op ${slot.op_no}`
+                                    );
                                   }}
-                                  className="w-36 rounded-lg border border-stone-200 bg-white px-2.5 py-1 text-xs font-semibold text-[#1C1917] focus:border-[#C26D3A] focus:outline-none"
-                                />
+                                  className="w-40 rounded-lg border border-stone-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1C1917] focus:border-[#18181B] focus:outline-none"
+                                >
+                                  <option value="">Unassigned</option>
+                                  {state.workers
+                                    .filter((w) => w.active)
+                                    .map((w) => (
+                                      <option key={w.id} value={w.worker_name}>
+                                        {w.worker_name}
+                                        {w.primary_machine_code ? ` (${w.primary_machine_code})` : ''}
+                                      </option>
+                                    ))}
+                                  {slot.assigned_worker &&
+                                    !state.workers.some(
+                                      (w) => w.worker_name.toLowerCase() === slot.assigned_worker?.toLowerCase()
+                                    ) && (
+                                      <option value={slot.assigned_worker}>{slot.assigned_worker}</option>
+                                    )}
+                                </select>
                               </td>
                               <td className="py-2 px-2">
                                 <span
@@ -945,6 +963,131 @@ export const FactoryOsPanel: React.FC<Props> = ({
                             </tr>
                           );
                         })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            {/* Live Shop-Floor Progress & Quality Logs (Owner visibility into every shift log, CTQ & scrap) */}
+            <div className={`${GLASS_CARD} p-5`}>
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-bold text-[#1C1917]">
+                    Live Shop-Floor Progress &amp; Quality Logs ({state.workerLogs.length})
+                  </h2>
+                  <p className="text-xs text-[#78716C]">
+                    Real-time piece counts, First-Piece approvals, scrap reasons, downtime, and CTQ readings synced from mobile &amp; web timers.
+                  </p>
+                </div>
+              </div>
+
+              {state.workerLogs.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-stone-300 bg-white/60 p-6 text-center text-xs text-[#78716C]">
+                  No worker progress logs recorded yet. Once an operator saves progress or completes a batch, it appears here live.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-stone-200 text-[11px] font-bold uppercase text-[#78716C]">
+                        <th className="py-2 px-2">Time &amp; Worker</th>
+                        <th className="py-2 px-2">PO / Operation</th>
+                        <th className="py-2 px-2">Output (Good / Scrap)</th>
+                        <th className="py-2 px-2">1st Pc &amp; CTQ</th>
+                        <th className="py-2 px-2">Downtime &amp; Scrap Reasons</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100">
+                      {state.workerLogs.slice(0, 15).map((log) => {
+                        const slot = state.scheduleSlots.find((s) => s.id === log.schedule_slot_id);
+                        const wo = slot ? state.workOrders.find((w) => w.id === slot.work_order_id) : null;
+                        const po = wo ? state.purchaseOrders.find((p) => p.id === wo.po_id) : null;
+                        const mach = slot ? state.machines.find((m) => m.id === slot.machine_id) : null;
+                        const targetQty = Math.max(1, wo?.batch_qty || po?.quantity || log.good_qty + log.scrap_qty || 1);
+                        const pct = Math.min(100, Math.round(((log.good_qty + log.scrap_qty) / targetQty) * 100));
+                        const ctqArr = Array.isArray(log.ctq_logs) ? log.ctq_logs : [];
+                        const scrapEntries = Object.entries(log.scrap_reasons || {}).filter(([, n]) => n > 0);
+                        return (
+                          <tr key={log.id} className="hover:bg-white/60">
+                            <td className="py-2.5 px-2">
+                              <div className="font-semibold text-[#18181B]">{log.worker_name || 'Operator'}</div>
+                              <div className="text-[10px] text-[#78716C]">
+                                {log.logged_at
+                                  ? new Date(log.logged_at).toLocaleString([], {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    })
+                                  : '—'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="font-semibold text-[#18181B]">
+                                {po?.po_number || wo?.wo_number || 'Batch'}
+                                {slot ? ` · Op ${slot.op_no}` : ''}
+                              </div>
+                              <div className="text-[10px] text-[#78716C]">
+                                {mach?.machine_code || 'Machine'} · {slot?.operation_name || 'CNC Op'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="flex items-center gap-2 tabular-nums">
+                                <span className="font-bold text-emerald-700">{log.good_qty} Good</span>
+                                {log.scrap_qty > 0 && (
+                                  <span className="font-bold text-rose-700">· {log.scrap_qty} Scrap</span>
+                                )}
+                                <span className="text-[#78716C]">/ {targetQty} ({pct}%)</span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-32 overflow-hidden rounded-full bg-stone-200">
+                                <div className="h-full rounded-full bg-emerald-600" style={{ width: `${pct}%` }} />
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {log.first_piece_approved && (
+                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                    1st Pc OK
+                                  </span>
+                                )}
+                                {ctqArr.slice(0, 3).map((c) => (
+                                  <span
+                                    key={c.id}
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-medium tabular-nums ${
+                                      c.status === 'PASS'
+                                        ? 'bg-emerald-50 text-emerald-800'
+                                        : 'bg-rose-50 text-rose-800'
+                                    }`}
+                                  >
+                                    @{c.pieceNo}p {c.reading} {c.status}
+                                  </span>
+                                ))}
+                                {!log.first_piece_approved && ctqArr.length === 0 && (
+                                  <span className="text-[11px] text-[#A1A1AA]">—</span>
+                                )}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-2">
+                              <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                                {log.downtime_mins > 0 && (
+                                  <span className="rounded bg-amber-50 px-1.5 py-0.5 font-medium text-amber-800">
+                                    {log.downtime_mins}m {log.downtime_reason || 'Down'}
+                                  </span>
+                                )}
+                                {scrapEntries.map(([r, n]) => (
+                                  <span key={r} className="rounded bg-rose-50 px-1.5 py-0.5 font-medium text-rose-700">
+                                    {r} ×{n}
+                                  </span>
+                                ))}
+                                {log.downtime_mins === 0 && scrapEntries.length === 0 && (
+                                  <span className="text-[#A1A1AA]">None</span>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
