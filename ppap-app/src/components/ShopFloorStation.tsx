@@ -785,6 +785,107 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     }
   }
 
+  function handleLoadSampleShift() {
+    const now = Date.now();
+    const fmt = (minsAgo: number) =>
+      new Date(now - minsAgo * 60000).toLocaleTimeString([], {
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    const iso = (minsAgo: number) => new Date(now - minsAgo * 60000).toISOString();
+
+    const target = Math.max(10, batchTarget);
+    const sampleGood = Math.min(48, Math.max(1, target - 2));
+    const sampleScrap = Math.min(2, Math.max(0, target - sampleGood));
+    const charName = ctqCheckRow
+      ? `${ctqCheckRow.productChar} ${ctqCheckRow.specTolerance}`
+      : 'Cross Bore ID Ø65.1 +0.1/0';
+    const minL = parsedLimits.min ?? 65.1;
+    const maxL = parsedLimits.max ?? 65.2;
+
+    if (parsedLimits.min == null && parsedLimits.max == null) {
+      setCustomMinSpec('65.10');
+      setCustomMaxSpec('65.20');
+    }
+
+    setTimerMode('running');
+    setModeStartedAtMs(now);
+    setSetupBaseSecs(22 * 60);
+    setRunBaseSecs(108 * 60);
+    setDowntimeBaseSecs(8 * 60);
+    setDowntimeReason('Tool Change');
+    setGoodQty(sampleGood);
+    setScrapQty(sampleScrap);
+    setScrapReasons(
+      sampleScrap >= 2
+        ? { Oversize: 1, 'Surface Finish': 1 }
+        : sampleScrap === 1
+          ? { Oversize: 1 }
+          : {}
+    );
+    setFirstPieceApproved(true);
+    setInsertLifeLimit(60);
+    setInsertPiecesUsed(Math.min(52, sampleGood + sampleScrap));
+    setInsertChanges(1);
+    setCtqInterval('30m');
+    setLastCtqAtMs(now - 5 * 60000);
+    setLastCtqPieceNo(sampleGood + sampleScrap);
+    setWorkerNotes(
+      'Sample shift: Carbide insert showing slight flank wear near 50 pcs — indexed insert #1 after 1st setup; monitor bore ID closely.'
+    );
+    setCtqLogs([
+      {
+        id: 'sample-ctq-4',
+        at: fmt(5),
+        atIso: iso(5),
+        pieceNo: sampleGood + sampleScrap,
+        reading: '65.18',
+        status: 'PASS',
+        characteristic: charName,
+        minSpec: minL,
+        maxSpec: maxL,
+        isFirstPiece: false,
+      },
+      {
+        id: 'sample-ctq-3',
+        at: fmt(35),
+        atIso: iso(35),
+        pieceNo: Math.max(1, Math.round((sampleGood + sampleScrap) * 0.68)),
+        reading: '65.16',
+        status: 'PASS',
+        characteristic: charName,
+        minSpec: minL,
+        maxSpec: maxL,
+        isFirstPiece: false,
+      },
+      {
+        id: 'sample-ctq-2',
+        at: fmt(65),
+        atIso: iso(65),
+        pieceNo: Math.max(1, Math.round((sampleGood + sampleScrap) * 0.36)),
+        reading: '65.14',
+        status: 'PASS',
+        characteristic: charName,
+        minSpec: minL,
+        maxSpec: maxL,
+        isFirstPiece: false,
+      },
+      {
+        id: 'sample-ctq-1',
+        at: fmt(105),
+        atIso: iso(105),
+        pieceNo: 1,
+        reading: '65.13',
+        status: 'PASS',
+        characteristic: charName,
+        minSpec: minL,
+        maxSpec: maxL,
+        isFirstPiece: true,
+      },
+    ]);
+    onToast('Loaded sample shop-floor shift with 4 CTQ readings, scrap reasons & insert counter. Click "CSV" to download!');
+  }
+
   function adjustGood(delta: number) {
     const maxGood = Math.max(0, batchTarget - scrapQty);
     const next = Math.max(0, Math.min(maxGood, goodQty + delta));
@@ -1016,6 +1117,16 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* 1-Tap Load Sample Shift Data */}
+          <button
+            type="button"
+            onClick={handleLoadSampleShift}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2D8] bg-[#FAF9F6] px-2.5 py-1.5 text-xs font-medium text-[#52525B] transition hover:border-[#D4CFC4] hover:bg-white hover:text-[#18181B]"
+            title="Load sample timer, CTQ readings, scrap reasons & insert counter"
+          >
+            <span>Load Sample</span>
+          </button>
+
           {/* 1-Tap Drawing & Specs Preview */}
           <button
             type="button"
