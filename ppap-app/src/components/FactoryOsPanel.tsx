@@ -58,6 +58,7 @@ interface Props {
   activeHeader: DrawingHeader;
   activePfdSteps: ProcessFlowStep[];
   activeControlPlanRows: ControlPlanRow[];
+  activeDrawingImageUrl?: string;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
@@ -76,6 +77,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
   activeHeader,
   activePfdSteps,
   activeControlPlanRows,
+  activeDrawingImageUrl,
   onToast,
   onError,
 }) => {
@@ -1398,6 +1400,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
             onSelectSlotId={setSelectedSlotId}
             activeHeader={activeHeader}
             activeControlPlanRows={activeControlPlanRows}
+            activeDrawingImageUrl={activeDrawingImageUrl}
             onRefresh={refresh}
             onSlotStatusSynced={(slotId, status) => {
               setState((prev) => ({

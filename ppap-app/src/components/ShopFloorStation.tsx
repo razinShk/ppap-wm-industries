@@ -1,12 +1,16 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CheckCircle2,
   ClipboardList,
   Clock,
+  Download,
+  FileImage,
   Lock,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  RotateCcw,
   ShieldAlert,
   Unlock,
   User,
@@ -18,6 +22,7 @@ import {
   logWorkerTimeAndCalibrate,
   updateScheduleSlotStatus,
   type FactoryOsState,
+  type MfgCtqLogItem,
 } from '../lib/factoryOsApi';
 
 interface ShopFloorStationProps {
@@ -30,19 +35,14 @@ interface ShopFloorStationProps {
   onSelectSlotId: (id: string) => void;
   activeHeader: DrawingHeader;
   activeControlPlanRows: ControlPlanRow[];
+  activeDrawingImageUrl?: string;
   onRefresh: () => Promise<void>;
   onSlotStatusSynced: (slotId: string, status: 'setup' | 'running' | 'paused') => void;
   onToast: (msg: string) => void;
   onError: (msg: string) => void;
 }
 
-interface CtqLogEntry {
-  id: string;
-  at: string;
-  reading: string;
-  status: 'PASS' | 'FAIL';
-  characteristic: string;
-}
+type CtqIntervalKey = '30m' | '60m' | '120m' | '25p' | '50p';
 
 interface PersistedTimerState {
   slotId: string;
@@ -54,7 +54,15 @@ interface PersistedTimerState {
   goodQty: number;
   scrapQty: number;
   downtimeReason: string;
-  ctqLogs: CtqLogEntry[];
+  ctqLogs: MfgCtqLogItem[];
+  ctqInterval: CtqIntervalKey;
+  lastCtqAtMs: number | null;
+  lastCtqPieceNo: number;
+  scrapReasons: Record<string, number>;
+  firstPieceApproved: boolean;
+  insertPiecesUsed: number;
+  insertLifeLimit: number;
+  insertChanges: number;
 }
 
 const SURFACE_CARD =
@@ -68,12 +76,85 @@ const DOWNTIME_REASONS = [
   'Breakdown',
 ];
 
+const SCRAP_REASONS = [
+  'Oversize',
+  'Undersize',
+  'Tool Break',
+  'Surface Finish',
+  'Setup Scrap',
+];
+
+const CTQ_INTERVALS: { id: CtqIntervalKey; label: string; mins?: number; pcs?: number }[] = [
+  { id: '30m', label: 'Every 30m', mins: 30 },
+  { id: '60m', label: 'Every 1h', mins: 60 },
+  { id: '120m', label: 'Every 2h', mins: 120 },
+  { id: '25p', label: 'Every 25 pcs', pcs: 25 },
+  { id: '50p', label: 'Every 50 pcs', pcs: 50 },
+];
+
 function formatTimer(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
   const h = Math.floor(safe / 3600);
   const m = Math.floor((safe % 3600) / 60);
   const s = safe % 60;
   return [h, m, s].map((v) => String(v).padStart(2, '0')).join(':');
+}
+
+function parseToleranceLimits(spec: string): { min: number | null; max: number | null } {
+  if (!spec) return { min: null, max: null };
+  const s = spec.replace(/,/g, '.').replace(/[Øø]/g, '').trim();
+
+  // Pattern: <= 0.10 or max 0.10
+  const maxOnly = s.match(/(?:<=|≤|max)\s*([0-9]+(?:\.[0-9]+)?)/i);
+  if (maxOnly) {
+    const hi = parseFloat(maxOnly[1]);
+    return Number.isFinite(hi) ? { min: 0, max: hi } : { min: null, max: null };
+  }
+
+  // Pattern: 65.1 +0.1/0 or 65.1 +0.10/-0.05
+  const asym = s.match(
+    /([0-9]+(?:\.[0-9]+)?)\s*\+\s*([0-9]+(?:\.[0-9]+)?)\s*\/\s*([+-]?\s*[0-9]+(?:\.[0-9]+)?)/
+  );
+  if (asym) {
+    const nom = parseFloat(asym[1]);
+    const plus = parseFloat(asym[2]);
+    const lowerRaw = parseFloat(asym[3].replace(/\s+/g, ''));
+    if (Number.isFinite(nom) && Number.isFinite(plus) && Number.isFinite(lowerRaw)) {
+      const min = +(nom + (lowerRaw > 0 ? lowerRaw : lowerRaw)).toFixed(4);
+      const max = +(nom + plus).toFixed(4);
+      return { min: Math.min(min, max), max: Math.max(min, max) };
+    }
+  }
+
+  // Pattern: 105 +/- 0.25 or 105 ± 0.25
+  const sym = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:\+\/-|±)\s*([0-9]+(?:\.[0-9]+)?)/);
+  if (sym) {
+    const nom = parseFloat(sym[1]);
+    const tol = parseFloat(sym[2]);
+    if (Number.isFinite(nom) && Number.isFinite(tol)) {
+      return { min: +(nom - tol).toFixed(4), max: +(nom + tol).toFixed(4) };
+    }
+  }
+
+  // Pattern: 65.10 - 65.20 or 65.10 to 65.20
+  const range = s.match(/([0-9]+(?:\.[0-9]+)?)\s*(?:-|to|–)\s*([0-9]+(?:\.[0-9]+)?)/i);
+  if (range) {
+    const a = parseFloat(range[1]);
+    const b = parseFloat(range[2]);
+    if (Number.isFinite(a) && Number.isFinite(b) && b > a) {
+      return { min: a, max: b };
+    }
+  }
+
+  return { min: null, max: null };
+}
+
+function csvEscape(v: unknown): string {
+  const s = String(v ?? '');
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
 }
 
 export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
@@ -86,12 +167,13 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   onSelectSlotId,
   activeHeader,
   activeControlPlanRows,
+  activeDrawingImageUrl,
   onRefresh,
   onSlotStatusSynced,
   onToast,
   onError,
 }) => {
-  const timerStorageKey = `wm_shopfloor_timer_v2_${companyKey}`;
+  const timerStorageKey = `wm_shopfloor_timer_v3_${companyKey}`;
   const opsStorageKey = `wm_shopfloor_operators_v1_${companyKey}`;
 
   const [mobileTab, setMobileTab] = useState<'timer' | 'log_qc'>('timer');
@@ -101,7 +183,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const [queueTab, setQueueTab] = useState<'active' | 'completed'>('active');
   const [onlyMyJobs, setOnlyMyJobs] = useState<boolean>(lockedWorkerMode);
 
-  // Kiosk Mode (PIN-locked Shop-Floor Only Mode)
+  // Kiosk Mode
   const [kioskLocked, setKioskLocked] = useState(false);
   const [kioskPin, setKioskPin] = useState('1234');
   const [pinModal, setPinModal] = useState<'lock' | 'unlock' | null>(null);
@@ -128,18 +210,36 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const [downtimeBaseSecs, setDowntimeBaseSecs] = useState(0);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
-  // Inline Calibration (Setup / Cycle)
+  // Inline Calibration & Insert Life Counter
   const [workerExpSetup, setWorkerExpSetup] = useState(30);
   const [workerExpCycle, setWorkerExpCycle] = useState(6.0);
+  const [insertPiecesUsed, setInsertPiecesUsed] = useState(0);
+  const [insertLifeLimit, setInsertLifeLimit] = useState(60);
+  const [insertChanges, setInsertChanges] = useState(0);
   const [editingCalibration, setEditingCalibration] = useState(false);
 
-  // Counts, Downtime, CTQ & Handover Note
+  // Counts, Scrap Reasons, Downtime, CTQ & Handover Note
   const [goodQty, setGoodQty] = useState(0);
   const [scrapQty, setScrapQty] = useState(0);
+  const [scrapReasons, setScrapReasons] = useState<Record<string, number>>({});
+  const [scrapPickerOpen, setScrapPickerOpen] = useState(false);
   const [downtimeReason, setDowntimeReason] = useState('');
   const [workerNotes, setWorkerNotes] = useState('');
+
+  // CTQ Interval, Custom Limits, Logs, First-Piece Gate & Drawing Preview
   const [ctqReading, setCtqReading] = useState('');
-  const [ctqLogs, setCtqLogs] = useState<CtqLogEntry[]>([]);
+  const [ctqLogs, setCtqLogs] = useState<MfgCtqLogItem[]>([]);
+  const [ctqInterval, setCtqInterval] = useState<CtqIntervalKey>('60m');
+  const [lastCtqAtMs, setLastCtqAtMs] = useState<number | null>(null);
+  const [lastCtqPieceNo, setLastCtqPieceNo] = useState(0);
+  const [customMinSpec, setCustomMinSpec] = useState('');
+  const [customMaxSpec, setCustomMaxSpec] = useState('');
+
+  const [firstPieceApproved, setFirstPieceApproved] = useState(false);
+  const [firstPieceModalOpen, setFirstPieceModalOpen] = useState(false);
+  const [firstPieceReading, setFirstPieceReading] = useState('');
+  const [drawingModalOpen, setDrawingModalOpen] = useState(false);
+
   const [qaHoldActive, setQaHoldActive] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -182,7 +282,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     [state.scheduleSlots]
   );
 
-  // Only link Control Plan CTQ if active PPAP part matches this Work Order
+  // Control Plan CTQ link & auto tolerance limits
   const cpMatchesActivePart = Boolean(
     activeHeader.partNo &&
       activeSlotWo?.part_no &&
@@ -191,6 +291,33 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const ctqCheckRow = cpMatchesActivePart
     ? activeControlPlanRows.find((r) => Boolean(r.specialChar)) || activeControlPlanRows[0] || null
     : null;
+
+  const parsedLimits = useMemo(() => {
+    if (customMinSpec.trim() !== '' || customMaxSpec.trim() !== '') {
+      const mn = customMinSpec.trim() !== '' ? parseFloat(customMinSpec) : null;
+      const mx = customMaxSpec.trim() !== '' ? parseFloat(customMaxSpec) : null;
+      return {
+        min: mn !== null && Number.isFinite(mn) ? mn : null,
+        max: mx !== null && Number.isFinite(mx) ? mx : null,
+      };
+    }
+    return parseToleranceLimits(ctqCheckRow?.specTolerance || '');
+  }, [ctqCheckRow, customMinSpec, customMaxSpec]);
+
+  const evaluateReading = (raw: string): 'PASS' | 'FAIL' | null => {
+    if (parsedLimits.min === null && parsedLimits.max === null) return null;
+    const num = parseFloat(raw.replace(/,/g, '.').trim());
+    if (!Number.isFinite(num)) return null;
+    if (parsedLimits.min !== null && num < parsedLimits.min) return 'FAIL';
+    if (parsedLimits.max !== null && num > parsedLimits.max) return 'FAIL';
+    return 'PASS';
+  };
+
+  const liveAutoCtq = useMemo(() => evaluateReading(ctqReading), [ctqReading, parsedLimits]);
+  const liveFirstPcAuto = useMemo(
+    () => evaluateReading(firstPieceReading),
+    [firstPieceReading, parsedLimits]
+  );
 
   // Restore persisted timer
   useEffect(() => {
@@ -209,6 +336,14 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         setScrapQty(Math.min(batchTarget, saved.scrapQty || 0));
         setDowntimeReason(saved.downtimeReason || '');
         setCtqLogs(Array.isArray(saved.ctqLogs) ? saved.ctqLogs : []);
+        setCtqInterval(saved.ctqInterval || '60m');
+        setLastCtqAtMs(saved.lastCtqAtMs ?? null);
+        setLastCtqPieceNo(saved.lastCtqPieceNo || 0);
+        setScrapReasons(saved.scrapReasons || {});
+        setFirstPieceApproved(Boolean(saved.firstPieceApproved));
+        setInsertPiecesUsed(saved.insertPiecesUsed || 0);
+        setInsertLifeLimit(saved.insertLifeLimit || 60);
+        setInsertChanges(saved.insertChanges || 0);
       }
     } catch {
       // ignore
@@ -230,6 +365,14 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         scrapQty,
         downtimeReason,
         ctqLogs,
+        ctqInterval,
+        lastCtqAtMs,
+        lastCtqPieceNo,
+        scrapReasons,
+        firstPieceApproved,
+        insertPiecesUsed,
+        insertLifeLimit,
+        insertChanges,
       };
       localStorage.setItem(timerStorageKey, JSON.stringify(payload));
     } catch {
@@ -247,6 +390,14 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     scrapQty,
     downtimeReason,
     ctqLogs,
+    ctqInterval,
+    lastCtqAtMs,
+    lastCtqPieceNo,
+    scrapReasons,
+    firstPieceApproved,
+    insertPiecesUsed,
+    insertLifeLimit,
+    insertChanges,
   ]);
 
   // 1-second tick
@@ -267,9 +418,34 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
   const displaySecs =
     timerMode === 'setup' ? setupSecs : timerMode === 'paused' ? downtimeSecs : runSecs;
 
-  const progressPct = Math.min(100, Math.round(((goodQty + scrapQty) / batchTarget) * 100));
+  const totalProduced = goodQty + scrapQty;
+  const progressPct = Math.min(100, Math.round((totalProduced / batchTarget) * 100));
   const liveCycleMinsPerPc =
     runSecs > 0 && goodQty > 0 ? +(runSecs / 60 / goodQty).toFixed(2) : null;
+
+  // CTQ Due Calculation (supports both time intervals & piece intervals)
+  const ctqDueInfo = useMemo(() => {
+    const cfg = CTQ_INTERVALS.find((x) => x.id === ctqInterval) || CTQ_INTERVALS[1];
+    if (cfg.pcs) {
+      const pcsSince = Math.max(0, totalProduced - lastCtqPieceNo);
+      const due = totalProduced > 0 && pcsSince >= cfg.pcs;
+      return {
+        due,
+        hint: due ? `Due (${pcsSince} pcs since last)` : `Next in ${Math.max(0, cfg.pcs - pcsSince)} pcs`,
+      };
+    }
+    const mins = cfg.mins || 60;
+    const elapsedSinceMs = lastCtqAtMs ? nowMs - lastCtqAtMs : runSecs * 1000;
+    const elapsedMins = Math.floor(elapsedSinceMs / 60000);
+    const due = timerMode === 'running' && elapsedMins >= mins;
+    const remMins = Math.max(0, mins - elapsedMins);
+    return {
+      due,
+      hint: due ? `Due (${elapsedMins}m elapsed)` : timerMode === 'running' ? `Next in ${remMins}m` : cfg.label,
+    };
+  }, [ctqInterval, totalProduced, lastCtqPieceNo, lastCtqAtMs, nowMs, runSecs, timerMode]);
+
+  const insertPct = insertLifeLimit > 0 ? Math.round((insertPiecesUsed / insertLifeLimit) * 100) : 0;
 
   function commitCurrentModeTime() {
     if (timerMode === 'idle' || !modeStartedAtMs) return;
@@ -279,7 +455,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     else if (timerMode === 'paused') setDowntimeBaseSecs((s) => s + delta);
   }
 
-  async function handleTimerAction(nextMode: 'setup' | 'running' | 'paused') {
+  async function executeTimerAction(nextMode: 'setup' | 'running' | 'paused') {
     if (!activeSlot) {
       onError('Select a scheduled job from the Shift Queue first.');
       return;
@@ -290,7 +466,10 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     setNowMs(now);
     setModeStartedAtMs(now);
     setTimerMode(nextMode);
-    if (nextMode === 'running') setQaHoldActive(false);
+    if (nextMode === 'running') {
+      setQaHoldActive(false);
+      if (!lastCtqAtMs) setLastCtqAtMs(now);
+    }
 
     onToast(
       nextMode === 'setup'
@@ -308,6 +487,15 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     }
   }
 
+  async function handleTimerAction(nextMode: 'setup' | 'running' | 'paused') {
+    if (nextMode === 'running' && !firstPieceApproved && activeSlot && timerMode !== 'running') {
+      setFirstPieceReading('');
+      setFirstPieceModalOpen(true);
+      return;
+    }
+    await executeTimerAction(nextMode);
+  }
+
   function handleSwitchSlot(nextId: string) {
     if (nextId === selectedSlotId) return;
     onSelectSlotId(nextId);
@@ -318,8 +506,14 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     setDowntimeBaseSecs(0);
     setGoodQty(0);
     setScrapQty(0);
+    setScrapReasons({});
     setDowntimeReason('');
     setCtqLogs([]);
+    setLastCtqAtMs(null);
+    setLastCtqPieceNo(0);
+    setFirstPieceApproved(false);
+    setInsertPiecesUsed(0);
+    setInsertChanges(0);
     setQaHoldActive(false);
     setEditingCalibration(false);
     const nextSlot = state.scheduleSlots.find((s) => s.id === nextId);
@@ -347,34 +541,140 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     });
   }
 
-  function handleLogCtq(status: 'PASS' | 'FAIL') {
-    const reading = ctqReading.trim();
+  function recordCtqEntry(
+    rawReading: string,
+    requestedStatus: 'PASS' | 'FAIL',
+    isFirstPiece = false
+  ): boolean {
+    const reading = rawReading.trim();
     if (!reading) {
       onError('Enter the measured gauge reading first.');
-      return;
+      return false;
     }
+    const autoVerdict = evaluateReading(reading);
+    if (requestedStatus === 'PASS' && autoVerdict === 'FAIL') {
+      onError(
+        `Reading ${reading} is outside tolerance (${parsedLimits.min ?? '—'} to ${parsedLimits.max ?? '—'}). Mark as FAIL or re-check gauge.`
+      );
+      return false;
+    }
+    const finalStatus = requestedStatus;
     const charLabel = ctqCheckRow
       ? `${ctqCheckRow.productChar} ${ctqCheckRow.specTolerance}`
       : `${activeSlotWo?.part_no || 'Part'} CTQ`;
-    const entry: CtqLogEntry = {
+    const pieceNo = isFirstPiece ? Math.max(1, totalProduced) : totalProduced;
+    const now = Date.now();
+    const entry: MfgCtqLogItem = {
       id: crypto.randomUUID(),
-      at: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      at: new Date(now).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+      atIso: new Date(now).toISOString(),
+      pieceNo,
       reading,
-      status,
+      status: finalStatus,
       characteristic: charLabel,
+      minSpec: parsedLimits.min,
+      maxSpec: parsedLimits.max,
+      isFirstPiece,
     };
     setCtqLogs((prev) => [entry, ...prev]);
-    setCtqReading('');
-    if (status === 'FAIL') {
+    setLastCtqAtMs(now);
+    setLastCtqPieceNo(pieceNo);
+
+    if (finalStatus === 'FAIL') {
       setQaHoldActive(true);
       setDowntimeReason('QC Check');
       if (timerMode !== 'paused') {
-        void handleTimerAction('paused');
+        void executeTimerAction('paused');
       }
-      onError(`QA HOLD: CTQ reading ${reading} marked FAIL — machine paused.`);
+      onError(`QA HOLD: CTQ reading ${reading} @ ${pieceNo} pcs marked FAIL — machine paused.`);
     } else {
-      onToast(`CTQ reading ${reading} logged PASS`);
+      onToast(
+        isFirstPiece
+          ? `1st Piece approved (${reading} PASS) — production unlocked.`
+          : `CTQ logged @ ${pieceNo} pcs: ${reading} PASS`
+      );
     }
+    return true;
+  }
+
+  function handleLogCtq(status: 'PASS' | 'FAIL') {
+    if (recordCtqEntry(ctqReading, status, false)) {
+      setCtqReading('');
+    }
+  }
+
+  function handleExportInspectionCsv() {
+    const savedLogsForSlot = activeSlot
+      ? state.workerLogs
+          .filter((l) => l.schedule_slot_id === activeSlot.id)
+          .flatMap((l) => (Array.isArray(l.ctq_logs) ? l.ctq_logs : []))
+      : [];
+    const seen = new Set<string>();
+    const allEntries: MfgCtqLogItem[] = [];
+    for (const item of [...ctqLogs, ...savedLogsForSlot]) {
+      if (item && !seen.has(item.id)) {
+        seen.add(item.id);
+        allEntries.push(item);
+      }
+    }
+    if (allEntries.length === 0) {
+      onError('No CTQ inspection readings logged yet for this job.');
+      return;
+    }
+
+    const headers = [
+      'Company',
+      'PO Number',
+      'Part No',
+      'Operation',
+      'Machine',
+      'Operator',
+      'Time',
+      'Piece #',
+      'Type',
+      'Characteristic',
+      'Min Spec',
+      'Max Spec',
+      'Measured Reading',
+      'Result',
+    ];
+    const poNum = activePo?.po_number || activeSlotWo?.wo_number || 'WO';
+    const opLabel = activeSlot ? `Op ${activeSlot.op_no} ${activeSlot.operation_name}` : '';
+    const rows = allEntries.map((c) => [
+      companyName,
+      poNum,
+      activeSlotWo?.part_no || activePo?.part_no || '',
+      opLabel,
+      activeSlotMachine?.machine_code || '',
+      workerName || 'Operator',
+      c.at,
+      c.pieceNo ?? 0,
+      c.isFirstPiece ? 'First Piece' : 'In-Process',
+      c.characteristic,
+      c.minSpec ?? '',
+      c.maxSpec ?? '',
+      c.reading,
+      c.status,
+    ]);
+
+    const scrapSummary = Object.entries(scrapReasons)
+      .filter(([, cnt]) => cnt > 0)
+      .map(([r, cnt]) => `${r}: ${cnt}`)
+      .join(' | ');
+    if (scrapSummary) {
+      rows.push([]);
+      rows.push(['Scrap Summary', scrapSummary, '', '', '', '', '', '', '', '', '', '', '', '']);
+    }
+
+    const csv = [headers, ...rows].map((r) => r.map(csvEscape).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `InProcess_CTQ_${poNum.replace(/[^A-Z0-9_-]/gi, '')}_Op${activeSlot?.op_no || '0'}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast(`Exported ${allEntries.length} CTQ readings to CSV.`);
   }
 
   async function handleSubmitLog(markCompleted: boolean) {
@@ -400,8 +700,12 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         runSecs > 0 && goodQty > 0 ? +(runSecs / 60 / goodQty).toFixed(2) : workerExpCycle;
       const ctqSummary = ctqLogs
         .slice(0, 8)
-        .map((c) => `${c.at} ${c.reading} (${c.status})`)
+        .map((c) => `${c.at} @${c.pieceNo}pcs ${c.reading} (${c.status})`)
         .join('; ');
+      const scrapSummary = Object.entries(scrapReasons)
+        .filter(([, n]) => n > 0)
+        .map(([k, n]) => `${k}×${n}`)
+        .join(', ');
 
       await logWorkerTimeAndCalibrate({
         companyKey,
@@ -418,28 +722,44 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         scrapQty,
         downtimeMins: +(downtimeSecs / 60).toFixed(1),
         downtimeReason,
-        notes: [workerNotes.trim(), ctqSummary ? `CTQ: ${ctqSummary}` : ''].filter(Boolean).join(' | '),
+        notes: [
+          workerNotes.trim(),
+          ctqSummary ? `CTQ: ${ctqSummary}` : '',
+          scrapSummary ? `Scrap: ${scrapSummary}` : '',
+        ]
+          .filter(Boolean)
+          .join(' | '),
+        ctqLogs,
+        scrapReasons,
+        firstPieceApproved,
+        insertChanges,
         markCompleted,
       });
 
-      setTimerMode('idle');
-      setModeStartedAtMs(null);
-      setSetupBaseSecs(0);
-      setRunBaseSecs(0);
-      setDowntimeBaseSecs(0);
-      setGoodQty(0);
-      setScrapQty(0);
-      setDowntimeReason('');
-      setWorkerNotes('');
-      setCtqLogs([]);
-      setQaHoldActive(false);
-      try {
-        localStorage.removeItem(timerStorageKey);
-      } catch {
-        // ignore
-      }
-
       if (markCompleted) {
+        setTimerMode('idle');
+        setModeStartedAtMs(null);
+        setSetupBaseSecs(0);
+        setRunBaseSecs(0);
+        setDowntimeBaseSecs(0);
+        setGoodQty(0);
+        setScrapQty(0);
+        setScrapReasons({});
+        setDowntimeReason('');
+        setWorkerNotes('');
+        setCtqLogs([]);
+        setLastCtqAtMs(null);
+        setLastCtqPieceNo(0);
+        setFirstPieceApproved(false);
+        setInsertPiecesUsed(0);
+        setInsertChanges(0);
+        setQaHoldActive(false);
+        try {
+          localStorage.removeItem(timerStorageKey);
+        } catch {
+          // ignore
+        }
+
         const nextSlot = queueSlots.find((s) => s.id !== activeSlot.id) || null;
         if (nextSlot) {
           onSelectSlotId(nextSlot.id);
@@ -456,7 +776,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           ? queueSlots.some((s) => s.id !== activeSlot.id)
             ? 'Batch completed! Loaded next job from Shift Queue.'
             : 'Batch completed! All queued jobs are done.'
-          : 'Progress log saved.'
+          : 'Shift progress & CTQ inspection log saved.'
       );
     } catch (err: any) {
       onError(err?.message || 'Failed to save worker log');
@@ -467,7 +787,24 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
 
   function adjustGood(delta: number) {
     const maxGood = Math.max(0, batchTarget - scrapQty);
-    setGoodQty((v) => Math.max(0, Math.min(maxGood, v + delta)));
+    const next = Math.max(0, Math.min(maxGood, goodQty + delta));
+    const added = Math.max(0, next - goodQty);
+    setGoodQty(next);
+    if (added > 0) setInsertPiecesUsed((p) => p + added);
+  }
+
+  function addScrapWithReason(reason: string) {
+    const maxScrap = Math.max(0, batchTarget - goodQty);
+    if (scrapQty >= maxScrap) {
+      onError(`Good + Scrap cannot exceed batch qty (${batchTarget}).`);
+      setScrapPickerOpen(false);
+      return;
+    }
+    setScrapQty((v) => v + 1);
+    setInsertPiecesUsed((p) => p + 1);
+    setScrapReasons((prev) => ({ ...prev, [reason]: (prev[reason] || 0) + 1 }));
+    setScrapPickerOpen(false);
+    onToast(`Logged +1 Scrap (${reason})`);
   }
 
   function adjustScrap(delta: number) {
@@ -498,7 +835,6 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           </button>
         </div>
 
-        {/* Segmented To Do | Completed Switch */}
         <div className="grid grid-cols-2 rounded-xl border border-[#EAE6DE] bg-[#F8F7F4] p-0.5 text-xs font-medium">
           <button
             type="button"
@@ -524,7 +860,6 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           </button>
         </div>
 
-        {/* Quiet My Jobs / All filter */}
         {queueTab === 'active' && workerName.trim() && (
           <div className="flex items-center gap-1.5 text-[11px]">
             <button
@@ -552,7 +887,6 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           </div>
         )}
 
-        {/* Airy Hairline-Separated Job List */}
         {queueTab === 'completed' ? (
           completedSlots.length === 0 ? (
             <div className="py-8 text-center text-xs text-[#71717A]">No completed batches yet.</div>
@@ -638,7 +972,6 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         )}
       </div>
 
-      {/* Quiet QA Escalation Button */}
       <div className="border-t border-[#F0ECE4] pt-3">
         <button
           type="button"
@@ -646,7 +979,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
             setQaHoldActive(true);
             setDowntimeReason('QC Check');
             if (activeSlot && timerMode !== 'paused') {
-              void handleTimerAction('paused');
+              void executeTimerAction('paused');
             }
             onToast(`QA & Supervisor alerted for ${activeSlotMachine?.machine_code || 'Station'}.`);
           }}
@@ -667,7 +1000,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           : 'relative'
       }`}
     >
-      {/* Slim Utility Bar: Operator Pill + Kiosk + Queue Toggle */}
+      {/* Slim Utility Bar: Pace + Drawing Preview + Operator Pill + Kiosk + Queue Toggle */}
       <div className="relative z-30 mb-3 flex items-center justify-between gap-2">
         <div className="flex items-center gap-2 text-xs text-[#71717A]">
           {kioskLocked && (
@@ -683,6 +1016,17 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
+          {/* 1-Tap Drawing & Specs Preview */}
+          <button
+            type="button"
+            onClick={() => setDrawingModalOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#E6E2D8] bg-white px-3 py-1.5 text-xs font-medium text-[#52525B] transition hover:border-[#D4CFC4] hover:text-[#18181B]"
+            title="View Ballooned Drawing & Control Plan Specs"
+          >
+            <FileImage className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Drawing &amp; Specs</span>
+          </button>
+
           {/* Operator Switcher Pill */}
           <div className="relative">
             <button
@@ -785,7 +1129,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
         </div>
       </div>
 
-      {/* Owner Instructions Banner (quiet warm callout when present) */}
+      {/* Owner Instructions Banner */}
       {activeSlot?.worker_instructions && (
         <div className="mb-3 flex items-start gap-2.5 rounded-xl border border-amber-200/90 bg-amber-50/70 px-4 py-2.5 text-xs text-amber-950">
           <ClipboardList className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-700" />
@@ -819,7 +1163,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           {/* LEFT: ONE UNIFIED CALM MAIN WORKSPACE CARD */}
           <div className={`${SURFACE_CARD} p-5 sm:p-6 ${rightPanelOpen ? 'xl:col-span-8' : 'xl:col-span-12'}`}>
             {/* 1. Active Job Header Row */}
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-5 border-b border-[#F0ECE4]">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#F0ECE4] pb-5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-md border border-[#E6E2D8] bg-[#FAF9F6] px-2 py-0.5 font-mono text-xs font-semibold text-[#18181B]">
@@ -835,45 +1179,65 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                   {activePo?.material_spec && <span>· {activePo.material_spec}</span>}
                   <span>· Batch {batchTarget} pcs</span>
                   {activeSlotMachine && <span>· OEE {activeSlotMachine.efficiency_pct}%</span>}
-                  {activePo?.promised_ship_date && (
-                    <span>· Ship {activePo.promised_ship_date}</span>
-                  )}
+                  {activePo?.promised_ship_date && <span>· Ship {activePo.promised_ship_date}</span>}
                 </div>
               </div>
 
-              <span
-                className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ${
-                  qaHoldActive
-                    ? 'bg-rose-50 text-rose-700'
-                    : timerMode === 'running'
+              <div className="flex items-center gap-2">
+                {/* First-Piece Status Pill */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!firstPieceApproved) {
+                      setFirstPieceReading('');
+                      setFirstPieceModalOpen(true);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition ${
+                    firstPieceApproved
                       ? 'bg-emerald-50 text-emerald-700'
-                      : timerMode === 'setup'
-                        ? 'bg-blue-50 text-blue-700'
-                        : timerMode === 'paused'
-                          ? 'bg-amber-50 text-amber-800'
-                          : 'bg-[#F4F2ED] text-[#52525B]'
-                }`}
-              >
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    qaHoldActive
-                      ? 'bg-rose-500'
-                      : timerMode === 'running'
-                        ? 'bg-emerald-500'
-                        : timerMode === 'setup'
-                          ? 'bg-blue-500'
-                          : timerMode === 'paused'
-                            ? 'bg-amber-500'
-                            : 'bg-[#A1A1AA]'
+                      : 'border border-[#EAE6DE] bg-[#FAF9F6] text-[#71717A] hover:text-[#18181B]'
                   }`}
-                />
-                {qaHoldActive ? 'QA Hold' : timerMode === 'idle' ? 'Ready' : timerMode}
-              </span>
+                  title="First-Piece Inspection Approval"
+                >
+                  {firstPieceApproved && <CheckCircle2 className="h-3 w-3" />}
+                  {firstPieceApproved ? '1st Pc OK' : '1st Pc Pending'}
+                </button>
+
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium capitalize ${
+                    qaHoldActive
+                      ? 'bg-rose-50 text-rose-700'
+                      : timerMode === 'running'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : timerMode === 'setup'
+                          ? 'bg-blue-50 text-blue-700'
+                          : timerMode === 'paused'
+                            ? 'bg-amber-50 text-amber-800'
+                            : 'bg-[#F4F2ED] text-[#52525B]'
+                  }`}
+                >
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      qaHoldActive
+                        ? 'bg-rose-500'
+                        : timerMode === 'running'
+                          ? 'bg-emerald-500'
+                          : timerMode === 'setup'
+                            ? 'bg-blue-500'
+                            : timerMode === 'paused'
+                              ? 'bg-amber-500'
+                              : 'bg-[#A1A1AA]'
+                    }`}
+                  />
+                  {qaHoldActive ? 'QA Hold' : timerMode === 'idle' ? 'Ready' : timerMode}
+                </span>
+              </div>
             </div>
 
-            {/* 2. Restrained Timer + 4 Clean Action Buttons (Mobile 'timer' tab & Desktop) */}
+            {/* 2. Restrained Timer + 4 Clean Action Buttons */}
             <div className={`${mobileTab === 'timer' ? 'block' : 'hidden xl:block'}`}>
-              <div className="flex flex-col gap-4 py-6 sm:flex-row sm:items-center sm:justify-between border-b border-[#F0ECE4]">
+              <div className="flex flex-col gap-4 border-b border-[#F0ECE4] py-6 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                   <div className="font-mono text-4xl font-bold tracking-tight text-[#18181B] tabular-nums">
                     {formatTimer(displaySecs)}
@@ -932,8 +1296,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                 </div>
               </div>
 
-              {/* 3. Single Unified Batch Progress Section (No Duplicate Sliders!) */}
-              <div className="py-6 border-b border-[#F0ECE4]">
+              {/* 3. Single Unified Batch Progress Section */}
+              <div className="border-b border-[#F0ECE4] py-6">
                 <div className="mb-2 flex items-baseline justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-semibold text-[#18181B]">Batch Progress</h3>
@@ -961,19 +1325,20 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     max={Math.max(0, batchTarget - scrapQty)}
                     step={1}
                     value={Math.min(goodQty, Math.max(0, batchTarget - scrapQty))}
-                    onChange={(e) =>
-                      setGoodQty(
-                        Math.min(
-                          Math.max(0, batchTarget - scrapQty),
-                          Math.max(0, Number(e.target.value) || 0)
-                        )
-                      )
-                    }
+                    onChange={(e) => {
+                      const next = Math.min(
+                        Math.max(0, batchTarget - scrapQty),
+                        Math.max(0, Number(e.target.value) || 0)
+                      );
+                      const added = Math.max(0, next - goodQty);
+                      setGoodQty(next);
+                      if (added > 0) setInsertPiecesUsed((p) => p + added);
+                    }}
                     className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
                   />
                 </div>
 
-                {/* Clean Tactile Stepper Row */}
+                {/* Clean Tactile Stepper Row + Scrap Reason Popover */}
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <button
@@ -991,7 +1356,10 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                       value={goodQty}
                       onChange={(e) => {
                         const maxGood = Math.max(0, batchTarget - scrapQty);
-                        setGoodQty(Math.max(0, Math.min(maxGood, Math.round(Number(e.target.value) || 0))));
+                        const next = Math.max(0, Math.min(maxGood, Math.round(Number(e.target.value) || 0)));
+                        const added = Math.max(0, next - goodQty);
+                        setGoodQty(next);
+                        if (added > 0) setInsertPiecesUsed((p) => p + added);
                       }}
                       className="h-8 w-14 rounded-lg border border-[#E6E2D8] bg-white px-2 text-center text-xs font-semibold text-[#18181B] tabular-nums outline-none focus:border-[#18181B]"
                     />
@@ -1018,14 +1386,15 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setGoodQty(Math.max(0, batchTarget - scrapQty))}
+                      onClick={() => adjustGood(Math.max(0, batchTarget - scrapQty - goodQty))}
                       className="h-8 rounded-lg border border-[#E6E2D8] bg-[#FAF9F6] px-2.5 text-xs font-medium text-[#52525B] hover:text-[#18181B]"
                     >
                       All
                     </button>
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  {/* Scrap Stepper with Reason Picker Popover */}
+                  <div className="relative flex items-center gap-1.5">
                     {scrapQty > 0 && (
                       <button
                         type="button"
@@ -1037,23 +1406,67 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     )}
                     <button
                       type="button"
-                      onClick={() => adjustScrap(1)}
+                      onClick={() => setScrapPickerOpen((v) => !v)}
                       className="h-8 rounded-lg border border-[#EAE6DE] bg-[#F8F7F4] px-3 text-xs font-medium text-[#52525B] hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
                     >
                       +1 Scrap{scrapQty > 0 ? ` (${scrapQty})` : ''}
                     </button>
+
+                    {scrapPickerOpen && (
+                      <div className="absolute bottom-10 right-0 z-40 w-48 rounded-xl border border-[#E6E2D8] bg-white p-2 shadow-xl">
+                        <div className="mb-1.5 flex items-center justify-between px-1.5 text-[11px] font-semibold text-[#71717A]">
+                          <span>Scrap Reason</span>
+                          <button type="button" onClick={() => setScrapPickerOpen(false)}>
+                            <X className="h-3 w-3" />
+                          </button>
+                        </div>
+                        <div className="space-y-0.5">
+                          {SCRAP_REASONS.map((reason) => (
+                            <button
+                              key={reason}
+                              type="button"
+                              onClick={() => addScrapWithReason(reason)}
+                              className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-medium text-[#18181B] hover:bg-rose-50 hover:text-rose-700"
+                            >
+                              <span>{reason}</span>
+                              {scrapReasons[reason] ? (
+                                <span className="text-[10px] text-[#A1A1AA]">
+                                  ×{scrapReasons[reason]}
+                                </span>
+                              ) : null}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 </div>
+
+                {/* Scrap Reason Summary Tags (only shown when scrap reasons exist) */}
+                {Object.values(scrapReasons).some((v) => v > 0) && (
+                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    {Object.entries(scrapReasons)
+                      .filter(([, cnt]) => cnt > 0)
+                      .map(([reason, cnt]) => (
+                        <span
+                          key={reason}
+                          className="rounded-md bg-rose-50 px-2 py-0.5 text-[11px] font-medium text-rose-700"
+                        >
+                          {reason} ×{cnt}
+                        </span>
+                      ))}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* 4. Quiet 2-Column Utility Footer: Downtime & Calibration + Hourly CTQ Check */}
+            {/* 4. Quiet 2-Column Utility Footer: Downtime + Insert Life & Calibration + Smart CTQ Check */}
             <div
               className={`grid grid-cols-1 gap-6 pt-5 lg:grid-cols-2 ${
                 mobileTab === 'log_qc' ? 'grid' : 'hidden xl:grid'
               }`}
             >
-              {/* Left: Downtime Chips + Inline Setup/Cycle Calibration */}
+              {/* Left: Downtime Chips + Inline Setup/Cycle + Tool/Insert Life Counter */}
               <div className="space-y-3">
                 <div className="text-xs font-semibold text-[#18181B]">Downtime</div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1067,7 +1480,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                           const next = active ? '' : r;
                           setDowntimeReason(next);
                           if (next && timerMode !== 'paused') {
-                            void handleTimerAction('paused');
+                            void executeTimerAction('paused');
                           }
                         }}
                         className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
@@ -1082,67 +1495,175 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                   })}
                 </div>
 
-                {/* Inline Calibration (replaces bulky slider cards) */}
+                {/* Inline Calibration + Tool/Insert Life Counter */}
                 {!editingCalibration ? (
-                  <div className="flex items-center gap-2 pt-1 text-xs text-[#71717A]">
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-1 text-xs text-[#71717A]">
                     <span className="tabular-nums">
                       Setup <strong className="font-medium text-[#18181B]">{workerExpSetup}m</strong> · Cycle{' '}
                       <strong className="font-medium text-[#18181B]">{workerExpCycle}m/pc</strong>
                     </span>
+                    <span className="text-[#D4CFC4]">|</span>
+                    <span
+                      className={`tabular-nums ${
+                        insertPct >= 100
+                          ? 'font-semibold text-rose-700'
+                          : insertPct >= 85
+                            ? 'font-semibold text-amber-700'
+                            : ''
+                      }`}
+                    >
+                      Insert{' '}
+                      <strong className="font-medium">
+                        {insertPiecesUsed}/{insertLifeLimit}
+                      </strong>{' '}
+                      pcs
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInsertPiecesUsed(0);
+                        setInsertChanges((c) => c + 1);
+                        onToast('Carbide insert changed — counter reset to 0.');
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-[#EAE6DE] bg-[#FAF9F6] px-1.5 py-0.5 text-[10px] font-medium text-[#52525B] hover:text-[#18181B]"
+                      title="Reset insert life counter after changing insert"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      Reset
+                    </button>
                     <button
                       type="button"
                       onClick={() => setEditingCalibration(true)}
-                      className="inline-flex items-center gap-1 rounded-md p-1 text-[#71717A] hover:bg-[#F4F2ED] hover:text-[#18181B]"
-                      title="Edit expected Setup & Cycle time"
+                      className="inline-flex items-center rounded-md p-1 text-[#71717A] hover:bg-[#F4F2ED] hover:text-[#18181B]"
+                      title="Edit Setup, Cycle, Insert Life & CTQ Spec Limits"
                     >
                       <Pencil className="h-3 w-3" />
                     </button>
                   </div>
                 ) : (
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                    <label className="inline-flex items-center gap-1 text-[#71717A]">
-                      Setup (m)
-                      <input
-                        type="number"
-                        min={0}
-                        max={240}
-                        value={workerExpSetup}
-                        onChange={(e) => setWorkerExpSetup(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-14 rounded-md border border-[#E6E2D8] bg-[#FAF9F6] px-2 py-1 text-center font-medium text-[#18181B] tabular-nums outline-none focus:border-[#18181B]"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1 text-[#71717A]">
-                      Cycle (m/pc)
-                      <input
-                        type="number"
-                        min={0.5}
-                        max={60}
-                        step={0.5}
-                        value={workerExpCycle}
-                        onChange={(e) =>
-                          setWorkerExpCycle(Math.max(0.5, Number(e.target.value) || 0.5))
-                        }
-                        className="w-14 rounded-md border border-[#E6E2D8] bg-[#FAF9F6] px-2 py-1 text-center font-medium text-[#18181B] tabular-nums outline-none focus:border-[#18181B]"
-                      />
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => setEditingCalibration(false)}
-                      className="rounded-md bg-[#18181B] px-2.5 py-1 text-[11px] font-semibold text-white"
-                    >
-                      Done
-                    </button>
+                  <div className="space-y-2 rounded-xl border border-[#EAE6DE] bg-[#FAF9F6] p-3 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1 text-[#71717A]">
+                        Setup (m)
+                        <input
+                          type="number"
+                          min={0}
+                          max={240}
+                          value={workerExpSetup}
+                          onChange={(e) => setWorkerExpSetup(Math.max(0, Number(e.target.value) || 0))}
+                          className="w-14 rounded-md border border-[#E6E2D8] bg-white px-2 py-1 text-center font-medium text-[#18181B] tabular-nums outline-none"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[#71717A]">
+                        Cycle (m)
+                        <input
+                          type="number"
+                          min={0.5}
+                          max={60}
+                          step={0.5}
+                          value={workerExpCycle}
+                          onChange={(e) =>
+                            setWorkerExpCycle(Math.max(0.5, Number(e.target.value) || 0.5))
+                          }
+                          className="w-14 rounded-md border border-[#E6E2D8] bg-white px-2 py-1 text-center font-medium text-[#18181B] tabular-nums outline-none"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[#71717A]">
+                        Insert Life
+                        <input
+                          type="number"
+                          min={5}
+                          max={1000}
+                          value={insertLifeLimit}
+                          onChange={(e) =>
+                            setInsertLifeLimit(Math.max(5, Number(e.target.value) || 60))
+                          }
+                          className="w-14 rounded-md border border-[#E6E2D8] bg-white px-2 py-1 text-center font-medium text-[#18181B] tabular-nums outline-none"
+                        />
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="inline-flex items-center gap-1 text-[#71717A]">
+                        CTQ Min
+                        <input
+                          value={customMinSpec}
+                          onChange={(e) => setCustomMinSpec(e.target.value)}
+                          placeholder={parsedLimits.min != null ? String(parsedLimits.min) : 'e.g. 65.10'}
+                          className="w-20 rounded-md border border-[#E6E2D8] bg-white px-2 py-1 text-center font-mono text-[11px] text-[#18181B] outline-none"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1 text-[#71717A]">
+                        Max
+                        <input
+                          value={customMaxSpec}
+                          onChange={(e) => setCustomMaxSpec(e.target.value)}
+                          placeholder={parsedLimits.max != null ? String(parsedLimits.max) : 'e.g. 65.20'}
+                          className="w-20 rounded-md border border-[#E6E2D8] bg-white px-2 py-1 text-center font-mono text-[11px] text-[#18181B] outline-none"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setEditingCalibration(false)}
+                        className="ml-auto rounded-md bg-[#18181B] px-2.5 py-1 text-[11px] font-semibold text-white"
+                      >
+                        Done
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
 
-              {/* Right: Hourly CTQ Check + Save Log */}
+              {/* Right: Smart In-Process CTQ Check (Interval + Due Alert + Auto Pass/Fail + CSV Export) */}
               <div className="space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-[#18181B]">Hourly CTQ Check</div>
-                  {ctqCheckRow && (
-                    <span className="truncate text-[11px] text-[#71717A]">
-                      #{ctqCheckRow.balloonNo} {ctqCheckRow.productChar} {ctqCheckRow.specTolerance}
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-semibold text-[#18181B]">CTQ Check</span>
+                    <select
+                      aria-label="CTQ Inspection Interval"
+                      value={ctqInterval}
+                      onChange={(e) => setCtqInterval(e.target.value as CtqIntervalKey)}
+                      className="rounded-md border border-[#E6E2D8] bg-[#FAF9F6] px-1.5 py-0.5 text-[11px] font-medium text-[#52525B] outline-none"
+                    >
+                      {CTQ_INTERVALS.map((iv) => (
+                        <option key={iv.id} value={iv.id}>
+                          {iv.label}
+                        </option>
+                      ))}
+                    </select>
+                    {ctqDueInfo.due && (
+                      <span className="animate-pulse rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800">
+                        CTQ Due
+                      </span>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleExportInspectionCsv}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#71717A] hover:text-[#18181B]"
+                    title="Export In-Process CTQ Inspection Sheet (.csv)"
+                  >
+                    <Download className="h-3 w-3" />
+                    CSV
+                  </button>
+                </div>
+
+                {/* Linked Spec / Min-Max Hint */}
+                <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#71717A]">
+                  <span className="truncate">
+                    {ctqCheckRow
+                      ? `#${ctqCheckRow.balloonNo} ${ctqCheckRow.productChar} ${ctqCheckRow.specTolerance}`
+                      : parsedLimits.min != null || parsedLimits.max != null
+                        ? `Spec: ${parsedLimits.min ?? '—'} to ${parsedLimits.max ?? '—'} mm`
+                        : ctqDueInfo.hint}
+                  </span>
+                  {liveAutoCtq && (
+                    <span
+                      className={`font-semibold ${
+                        liveAutoCtq === 'PASS' ? 'text-emerald-700' : 'text-rose-700'
+                      }`}
+                    >
+                      {liveAutoCtq === 'PASS' ? 'In Spec ✓' : 'Out of Spec !'}
                     </span>
                   )}
                 </div>
@@ -1151,14 +1672,29 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                   <input
                     value={ctqReading}
                     onChange={(e) => setCtqReading(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && ctqReading.trim()) {
+                        handleLogCtq(liveAutoCtq || 'PASS');
+                      }
+                    }}
                     placeholder="Gauge reading (mm)"
-                    className="h-9 min-w-[130px] flex-1 rounded-lg border border-[#E6E2D8] bg-white px-3 text-xs text-[#18181B] outline-none placeholder:text-[#A1A1AA] focus:border-[#18181B]"
+                    className={`h-9 min-w-[130px] flex-1 rounded-lg border bg-white px-3 text-xs text-[#18181B] outline-none placeholder:text-[#A1A1AA] ${
+                      liveAutoCtq === 'FAIL'
+                        ? 'border-rose-400 focus:border-rose-500'
+                        : liveAutoCtq === 'PASS'
+                          ? 'border-emerald-400 focus:border-emerald-500'
+                          : 'border-[#E6E2D8] focus:border-[#18181B]'
+                    }`}
                   />
                   <div className="inline-flex overflow-hidden rounded-lg border border-[#E6E2D8] bg-[#FAF9F6]">
                     <button
                       type="button"
                       onClick={() => handleLogCtq('PASS')}
-                      className="h-9 px-3 text-xs font-semibold text-[#18181B] transition hover:bg-emerald-50 hover:text-emerald-700"
+                      className={`h-9 px-3 text-xs font-semibold transition ${
+                        liveAutoCtq === 'PASS'
+                          ? 'bg-emerald-600 text-white'
+                          : 'text-[#18181B] hover:bg-emerald-50 hover:text-emerald-700'
+                      }`}
                     >
                       Pass
                     </button>
@@ -1166,7 +1702,11 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                     <button
                       type="button"
                       onClick={() => handleLogCtq('FAIL')}
-                      className="h-9 px-3 text-xs font-medium text-[#71717A] transition hover:bg-rose-50 hover:text-rose-700"
+                      className={`h-9 px-3 text-xs font-medium transition ${
+                        liveAutoCtq === 'FAIL'
+                          ? 'bg-rose-600 text-white'
+                          : 'text-[#71717A] hover:bg-rose-50 hover:text-rose-700'
+                      }`}
                     >
                       Fail
                     </button>
@@ -1181,6 +1721,7 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                   </button>
                 </div>
 
+                {/* Timestamped + Piece-Tagged CTQ History Chips */}
                 {ctqLogs.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 pt-1">
                     {ctqLogs.slice(0, 6).map((c) => (
@@ -1192,7 +1733,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                             : 'bg-rose-50 text-rose-800'
                         }`}
                       >
-                        {c.at} · {c.reading} {c.status}
+                        {c.at} · {c.isFirstPiece ? '1st Pc' : `@${c.pieceNo} pcs`} · {c.reading}{' '}
+                        {c.status}
                       </span>
                     ))}
                   </div>
@@ -1275,6 +1817,175 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
           <span>Queue ({queueSlots.length})</span>
         </button>
       </nav>
+
+      {/* FIRST-PIECE INSPECTION APPROVAL MODAL (Setup → Run Gate) */}
+      {firstPieceModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/40 p-4 backdrop-blur-xs"
+          onClick={() => setFirstPieceModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#EAE6DE] bg-white p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#18181B]">First-Piece Inspection</h3>
+              <button
+                type="button"
+                onClick={() => setFirstPieceModalOpen(false)}
+                className="rounded-md p-1 text-[#A1A1AA] hover:text-[#18181B]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-[#71717A]">
+              Verify the 1st machined piece before starting full production run.
+              {ctqCheckRow && (
+                <span className="mt-1 block font-medium text-[#18181B]">
+                  CTQ: #{ctqCheckRow.balloonNo} {ctqCheckRow.productChar} {ctqCheckRow.specTolerance}
+                </span>
+              )}
+            </p>
+            <div className="mt-3 flex items-center gap-2">
+              <input
+                value={firstPieceReading}
+                onChange={(e) => setFirstPieceReading(e.target.value)}
+                placeholder="1st piece gauge reading (mm)"
+                autoFocus
+                className="flex-1 rounded-xl border border-[#E6E2D8] bg-[#FAF9F6] px-3 py-2 text-xs font-medium text-[#18181B] outline-none focus:border-[#18181B]"
+              />
+              {liveFirstPcAuto && (
+                <span
+                  className={`text-xs font-semibold ${
+                    liveFirstPcAuto === 'PASS' ? 'text-emerald-700' : 'text-rose-700'
+                  }`}
+                >
+                  {liveFirstPcAuto}
+                </span>
+              )}
+            </div>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setFirstPieceModalOpen(false);
+                  void executeTimerAction('running');
+                }}
+                className="rounded-xl border border-[#E6E2D8] bg-white px-3 py-2 text-xs font-medium text-[#71717A] hover:text-[#18181B]"
+              >
+                Skip &amp; Run
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (recordCtqEntry(firstPieceReading, 'PASS', true)) {
+                    setFirstPieceApproved(true);
+                    setFirstPieceModalOpen(false);
+                    void executeTimerAction('running');
+                  }
+                }}
+                className="flex-1 rounded-xl bg-[#16A34A] py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+              >
+                Approve 1st Piece &amp; Run
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 1-TAP BALLOONED DRAWING & CONTROL PLAN SPECS DRAWER */}
+      {drawingModalOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex justify-end bg-zinc-950/40 backdrop-blur-xs"
+          onClick={() => setDrawingModalOpen(false)}
+        >
+          <div
+            className="flex h-full w-full max-w-2xl flex-col bg-white shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between border-b border-[#EAE6DE] px-5 py-4">
+              <div>
+                <h3 className="text-sm font-semibold text-[#18181B]">
+                  Drawing &amp; Control Plan Reference
+                </h3>
+                <p className="text-xs text-[#71717A]">
+                  {activeSlotWo?.part_no || activeHeader.partNo || 'Active Job'}
+                  {activeSlot ? ` · Op ${activeSlot.op_no} ${activeSlot.operation_name}` : ''}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDrawingModalOpen(false)}
+                className="rounded-lg p-1.5 text-[#71717A] hover:bg-[#F4F2ED] hover:text-[#18181B]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-5 overflow-y-auto p-5">
+              {activeDrawingImageUrl ? (
+                <div className="overflow-hidden rounded-xl border border-[#EAE6DE] bg-[#FAF9F6] p-2">
+                  <img
+                    src={activeDrawingImageUrl}
+                    alt="Engineering Drawing"
+                    className="max-h-[45vh] w-full object-contain"
+                  />
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-[#D4CFC4] bg-[#FAF9F6] p-6 text-center text-xs text-[#71717A]">
+                  No drawing loaded in the current PPAP workspace. Open &quot;1. Drawing &amp; Balloons&quot;
+                  to load a blueprint for instant operator preview.
+                </div>
+              )}
+
+              <div>
+                <h4 className="mb-2 text-xs font-semibold text-[#18181B]">
+                  Control Plan Characteristics ({activeControlPlanRows.length})
+                </h4>
+                {activeControlPlanRows.length === 0 ? (
+                  <p className="text-xs text-[#71717A]">
+                    No Control Plan rows loaded for this part yet.
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto rounded-xl border border-[#EAE6DE]">
+                    <table className="w-full text-left text-xs">
+                      <thead className="border-b border-[#EAE6DE] bg-[#FAF9F6] text-[11px] font-semibold text-[#71717A]">
+                        <tr>
+                          <th className="px-3 py-2">#</th>
+                          <th className="px-3 py-2">Characteristic</th>
+                          <th className="px-3 py-2">Spec / Tolerance</th>
+                          <th className="px-3 py-2">Gauge</th>
+                          <th className="px-3 py-2">Freq</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#F0ECE4]">
+                        {activeControlPlanRows.slice(0, 30).map((r, i) => (
+                          <tr key={`${r.balloonNo}-${i}`} className="hover:bg-[#FAF9F6]">
+                            <td className="px-3 py-2 font-mono font-semibold text-[#18181B]">
+                              {r.balloonNo}
+                            </td>
+                            <td className="px-3 py-2 text-[#18181B]">
+                              {r.productChar}
+                              {r.specialChar && (
+                                <span className="ml-1.5 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-900">
+                                  CTQ
+                                </span>
+                              )}
+                            </td>
+                            <td className="px-3 py-2 font-mono text-[#18181B]">{r.specTolerance}</td>
+                            <td className="px-3 py-2 text-[#71717A]">{r.evaluationTechnique}</td>
+                            <td className="px-3 py-2 text-[#71717A]">{r.sampleSize}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MANAGER PIN MODAL FOR KIOSK MODE */}
       {pinModal && (

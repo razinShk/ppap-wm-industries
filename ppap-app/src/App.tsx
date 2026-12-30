@@ -2622,6 +2622,7 @@ export default function App() {
             activeHeader={header}
             activePfdSteps={processSteps}
             activeControlPlanRows={controlPlanRows}
+            activeDrawingImageUrl={drawing?.dataUrl || ''}
             onToast={showToast}
             onError={(msg) => setErrorMsg(msg)}
           />

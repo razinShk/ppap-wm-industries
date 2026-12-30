@@ -111,6 +111,19 @@ export interface MfgScheduleSlot {
   routing_reason: string;
 }
 
+export interface MfgCtqLogItem {
+  id: string;
+  at: string;
+  atIso?: string;
+  pieceNo: number;
+  reading: string;
+  status: 'PASS' | 'FAIL';
+  characteristic: string;
+  minSpec?: number | null;
+  maxSpec?: number | null;
+  isFirstPiece?: boolean;
+}
+
 export interface MfgWorkerTimeLog {
   id: string;
   company_key: string;
@@ -125,6 +138,10 @@ export interface MfgWorkerTimeLog {
   downtime_mins: number;
   downtime_reason: string;
   notes: string;
+  ctq_logs?: MfgCtqLogItem[];
+  scrap_reasons?: Record<string, number>;
+  first_piece_approved?: boolean;
+  insert_changes?: number;
   logged_at?: string;
 }
 
@@ -640,6 +657,10 @@ export async function logWorkerTimeAndCalibrate(opts: {
   downtimeMins: number;
   downtimeReason: string;
   notes: string;
+  ctqLogs?: MfgCtqLogItem[];
+  scrapReasons?: Record<string, number>;
+  firstPieceApproved?: boolean;
+  insertChanges?: number;
   markCompleted: boolean;
 }): Promise<void> {
   await callMfgApi({
@@ -658,6 +679,10 @@ export async function logWorkerTimeAndCalibrate(opts: {
     downtimeMins: opts.downtimeMins,
     downtimeReason: opts.downtimeReason,
     notes: opts.notes,
+    ctqLogs: opts.ctqLogs || [],
+    scrapReasons: opts.scrapReasons || {},
+    firstPieceApproved: Boolean(opts.firstPieceApproved),
+    insertChanges: opts.insertChanges || 0,
     markCompleted: opts.markCompleted,
   });
 }

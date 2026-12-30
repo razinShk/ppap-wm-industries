@@ -554,6 +554,10 @@ Deno.serve(async (req: Request) => {
         downtime_mins: Math.max(0, Number(body.downtimeMins) || 0),
         downtime_reason: String(body.downtimeReason || ""),
         notes: String(body.notes || ""),
+        ctq_logs: Array.isArray(body.ctqLogs) ? body.ctqLogs : [],
+        scrap_reasons: body.scrapReasons && typeof body.scrapReasons === "object" ? body.scrapReasons : {},
+        first_piece_approved: Boolean(body.firstPieceApproved),
+        insert_changes: Math.max(0, Math.round(Number(body.insertChanges) || 0)),
       });
       if (logErr) throw logErr;
 
