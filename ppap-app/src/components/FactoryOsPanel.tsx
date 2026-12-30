@@ -21,6 +21,7 @@ import {
 import type { ControlPlanRow, DrawingHeader, ProcessFlowStep } from '../types';
 import { ShopFloorStation } from './ShopFloorStation';
 import { InteractiveTimetable } from './InteractiveTimetable';
+import { RawMaterialIqcPanel } from './RawMaterialIqcPanel';
 import {
   planTimetableCopilotAI,
   type TimetableCopilotAction,
@@ -81,7 +82,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
   onToast,
   onError,
 }) => {
-  const [subTab, setSubTab] = useState<'command' | 'po_atp' | 'worker' | 'machines' | 'workers'>('command');
+  const [subTab, setSubTab] = useState<'command' | 'po_atp' | 'iqc' | 'worker' | 'machines' | 'workers'>('command');
   const [state, setState] = useState<FactoryOsState>({
     machines: [],
     purchaseOrders: [],
@@ -90,6 +91,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
     workerLogs: [],
     benchmarks: [],
     workers: [],
+    rawMaterialLots: [],
   });
   const [newWorker, setNewWorker] = useState({
     worker_name: '',
@@ -493,6 +495,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
             {[
               { id: 'command' as const, label: 'Command & Gantt' },
               { id: 'po_atp' as const, label: 'New PO' },
+              { id: 'iqc' as const, label: `Raw Material IQC (${(state.rawMaterialLots || []).length})` },
               { id: 'worker' as const, label: 'Shop-Floor Timer' },
               { id: 'machines' as const, label: `Machines (${state.machines.length})` },
               { id: 'workers' as const, label: `Workers (${state.workers.length})` },
@@ -1296,6 +1299,7 @@ export const FactoryOsPanel: React.FC<Props> = ({
                         <th className="py-2 px-2">Customer</th>
                         <th className="py-2 px-2">Part</th>
                         <th className="py-2 px-2">Qty</th>
+                        <th className="py-2 px-2">Raw Material IQC</th>
                         <th className="py-2 px-2">Promised Ship Date</th>
                         <th className="py-2 px-2">Status</th>
                         <th className="py-2 px-2 text-right">Actions</th>
@@ -1337,6 +1341,35 @@ export const FactoryOsPanel: React.FC<Props> = ({
                               }}
                               className="w-16 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-xs font-semibold tabular-nums hover:border-stone-200 focus:border-[#C26D3A] focus:bg-white focus:outline-none"
                             />
+                          </td>
+                          <td className="py-2 px-2">
+                            {(() => {
+                              const lot = (state.rawMaterialLots || []).find(
+                                (l) =>
+                                  l.po_id === po.id ||
+                                  (l.po_number && l.po_number.toLowerCase() === po.po_number.toLowerCase()) ||
+                                  (l.part_no && l.part_no.toLowerCase() === po.part_no.toLowerCase())
+                              );
+                              return (
+                                <button
+                                  type="button"
+                                  onClick={() => setSubTab('iqc')}
+                                  className={`rounded-full px-2 py-0.5 text-[10px] font-semibold transition ${
+                                    lot?.status === 'approved'
+                                      ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                      : lot?.status === 'rejected'
+                                        ? 'bg-rose-50 text-rose-700 hover:bg-rose-100'
+                                        : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                  }`}
+                                >
+                                  {lot?.status === 'approved'
+                                    ? `Mat OK${lot.heat_lot_no ? ` · ${lot.heat_lot_no}` : ''}`
+                                    : lot?.status === 'rejected'
+                                      ? 'Mat Rejected'
+                                      : 'IQC Pending'}
+                                </button>
+                              );
+                            })()}
                           </td>
                           <td className="py-2 px-2 font-bold text-[#C26D3A] tabular-nums">
                             <input
@@ -1387,6 +1420,19 @@ export const FactoryOsPanel: React.FC<Props> = ({
               </div>
             )}
           </div>
+        )}
+
+        {/* ==================== SUB-TAB: RAW MATERIAL INWARD INSPECTION (IQC) ==================== */}
+        {subTab === 'iqc' && (
+          <RawMaterialIqcPanel
+            companyName={companyName}
+            currentUserName={currentUserName}
+            purchaseOrders={state.purchaseOrders}
+            lots={state.rawMaterialLots || []}
+            onRefresh={refresh}
+            onToast={onToast}
+            onError={onError}
+          />
         )}
 
         {/* ==================== SUB-TAB 3: SHOP-FLOOR WORKER TIMER & CALIBRATION ==================== */}

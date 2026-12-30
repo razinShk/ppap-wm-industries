@@ -158,6 +158,41 @@ export interface MfgTimeBenchmark {
   updated_at?: string;
 }
 
+export interface MfgRawDimCheck {
+  param: string;
+  spec: string;
+  actual: string;
+  status: 'PASS' | 'FAIL';
+}
+
+export interface MfgRawMaterialInspection {
+  id: string;
+  company_key: string;
+  grn_number: string;
+  heat_lot_no: string;
+  supplier_name: string;
+  po_id?: string | null;
+  po_number: string;
+  part_no: string;
+  material_grade: string;
+  received_qty: number;
+  accepted_qty: number;
+  rejected_qty: number;
+  received_date: string;
+  mtc_verified: boolean;
+  mtc_ref_no: string;
+  chemical_ok: boolean;
+  hardness_spec: string;
+  hardness_actual: string;
+  visual_ok: boolean;
+  dimensional_ok: boolean;
+  dimensional_checks: MfgRawDimCheck[];
+  status: 'pending' | 'approved' | 'conditional' | 'rejected';
+  inspector_name: string;
+  remarks: string;
+  inspected_at?: string;
+}
+
 export interface FactoryOsState {
   machines: MfgMachine[];
   purchaseOrders: MfgPurchaseOrder[];
@@ -166,6 +201,7 @@ export interface FactoryOsState {
   workerLogs: MfgWorkerTimeLog[];
   benchmarks: MfgTimeBenchmark[];
   workers: MfgWorker[];
+  rawMaterialLots?: MfgRawMaterialInspection[];
 }
 
 export async function fetchMfgWhoAmI(opts: {
@@ -235,6 +271,20 @@ export async function updateMfgWorker(
 
 export async function deleteMfgWorker(id: string): Promise<void> {
   await callMfgApi({ action: 'delete_worker', id });
+}
+
+export async function saveRawMaterialInspection(
+  lot: Partial<MfgRawMaterialInspection> & { grn_number: string }
+): Promise<MfgRawMaterialInspection> {
+  const res = await callMfgApi<{ lot: MfgRawMaterialInspection }>({
+    action: 'save_raw_material_inspection',
+    lot,
+  });
+  return res.lot;
+}
+
+export async function deleteRawMaterialInspection(id: string): Promise<void> {
+  await callMfgApi({ action: 'delete_raw_material_inspection', id });
 }
 
 export async function fetchFactoryOsState(_companyKey: string = WM_COMPANY_KEY): Promise<FactoryOsState> {

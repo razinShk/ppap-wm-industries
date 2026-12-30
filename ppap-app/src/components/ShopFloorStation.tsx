@@ -255,6 +255,25 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
     ? state.machines.find((m) => m.id === activeSlot.machine_id) || null
     : null;
 
+  // Linked Raw Material Inspection Lot (auto-synced from Raw Material IQC tab)
+  const linkedMaterialLot = useMemo(() => {
+    const lots = state.rawMaterialLots || [];
+    if (lots.length === 0) return null;
+    if (activePo) {
+      const byPo = lots.find(
+        (l) =>
+          l.po_id === activePo.id ||
+          (l.po_number && l.po_number.toLowerCase() === activePo.po_number.toLowerCase())
+      );
+      if (byPo) return byPo;
+    }
+    const pNo = (activeSlotWo?.part_no || activePo?.part_no || '').trim().toLowerCase();
+    if (pNo) {
+      return lots.find((l) => l.part_no && l.part_no.toLowerCase() === pNo) || null;
+    }
+    return null;
+  }, [state.rawMaterialLots, activePo, activeSlotWo]);
+
   const batchTarget = Math.max(1, activeSlotWo?.batch_qty || activePo?.quantity || 1);
   const allActiveQueueSlots = useMemo(
     () => state.scheduleSlots.filter((s) => s.status !== 'completed'),
@@ -626,6 +645,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
       'Company',
       'PO Number',
       'Part No',
+      'Heat / Lot No',
+      'Raw Material IQC',
       'Operation',
       'Machine',
       'Operator',
@@ -644,6 +665,8 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
       companyName,
       poNum,
       activeSlotWo?.part_no || activePo?.part_no || '',
+      linkedMaterialLot?.heat_lot_no || '',
+      linkedMaterialLot ? `${linkedMaterialLot.grn_number} (${linkedMaterialLot.status.toUpperCase()})` : 'Not Linked',
       opLabel,
       activeSlotMachine?.machine_code || '',
       workerName || 'Operator',
@@ -1294,7 +1317,29 @@ export const ShopFloorStation: React.FC<ShopFloorStationProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Raw Material IQC Traceability Pill */}
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium ${
+                    linkedMaterialLot?.status === 'approved'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : linkedMaterialLot?.status === 'rejected'
+                        ? 'bg-rose-50 text-rose-700'
+                        : 'border border-amber-200 bg-amber-50/70 text-amber-800'
+                  }`}
+                  title={
+                    linkedMaterialLot
+                      ? `${linkedMaterialLot.grn_number} · ${linkedMaterialLot.supplier_name} · ${linkedMaterialLot.hardness_actual || linkedMaterialLot.material_grade}`
+                      : 'Raw Material Inward Inspection pending'
+                  }
+                >
+                  {linkedMaterialLot?.status === 'approved'
+                    ? `Mat OK${linkedMaterialLot.heat_lot_no ? ` · ${linkedMaterialLot.heat_lot_no}` : ''}`
+                    : linkedMaterialLot?.status === 'rejected'
+                      ? 'Mat Rejected!'
+                      : 'Mat IQC Pending'}
+                </span>
+
                 {/* First-Piece Status Pill */}
                 <button
                   type="button"

@@ -171,13 +171,14 @@ Deno.serve(async (req: Request) => {
       "log_worker_time",
       "get_focus_policy",
       "report_focus_telemetry",
+      "get_part_reference",
     ]);
     if (userRole === "operator" && !OPERATOR_ALLOWED.has(action)) {
       return jsonResp({ error: "Forbidden: Operator accounts can only access Shop-Floor Timer actions." }, 403);
     }
 
     if (action === "fetch_state") {
-      const [mRes, poRes, woRes, slotRes, logRes, benchRes, workerRes] = await Promise.all([
+      const [mRes, poRes, woRes, slotRes, logRes, benchRes, workerRes, iqcRes] = await Promise.all([
         db.from("mfg_machines").select("*").eq("company_key", companyKey).order("machine_code"),
         db.from("mfg_purchase_orders").select("*").eq("company_key", companyKey).order("created_at", { ascending: false }),
         db.from("mfg_work_orders").select("*").eq("company_key", companyKey).order("created_at", { ascending: false }),
@@ -185,6 +186,7 @@ Deno.serve(async (req: Request) => {
         db.from("mfg_worker_time_logs").select("*").eq("company_key", companyKey).order("logged_at", { ascending: false }).limit(50),
         db.from("mfg_time_benchmarks").select("*").eq("company_key", companyKey).order("updated_at", { ascending: false }),
         db.from("mfg_workers").select("*").eq("company_key", companyKey).order("worker_name"),
+        db.from("mfg_raw_material_inspections").select("*").eq("company_key", companyKey).order("received_date", { ascending: false }).order("created_at", { ascending: false }).limit(100),
       ]);
       return jsonResp({
         machines: mRes.data || [],
@@ -194,6 +196,7 @@ Deno.serve(async (req: Request) => {
         workerLogs: logRes.data || [],
         benchmarks: benchRes.data || [],
         workers: workerRes.data || [],
+        rawMaterialLots: iqcRes.data || [],
       });
     }
 
@@ -782,6 +785,110 @@ Deno.serve(async (req: Request) => {
         policy: polRes.data || DEFAULT_FOCUS_POLICY,
         logs: logsRes.data || [],
       });
+    }
+
+    if (action === "get_part_reference") {
+      const partNo = String(body.partNo || "").trim();
+      if (!partNo) {
+        return jsonResp({ drawing: null, imageUrl: "", balloons: [] });
+      }
+      const { data: drw, error: drwErr } = await db
+        .from("ppap_drawings")
+        .select("id, part_no, part_name, drawing_rev, material, rendered_image_path, ballooned_image_path, updated_at")
+        .ilike("part_no", partNo)
+        .order("updated_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (drwErr) throw drwErr;
+      if (!drw) {
+        return jsonResp({ drawing: null, imageUrl: "", balloons: [] });
+      }
+
+      const { data: bRows } = await db
+        .from("ppap_balloons")
+        .select("balloon_no, parameter, specification, min_val, max_val, measuring_method, ctq, operation_no, operation_name, is_visual")
+        .eq("drawing_id", drw.id)
+        .order("sort_order", { ascending: true });
+
+      let imageUrl = "";
+      const imgPath = String(drw.ballooned_image_path || drw.rendered_image_path || "").trim();
+      if (imgPath) {
+        if (imgPath.startsWith("http://") || imgPath.startsWith("https://") || imgPath.startsWith("data:")) {
+          imageUrl = imgPath;
+        } else {
+          const { data: signed } = await db.storage
+            .from("ppap-drawings")
+            .createSignedUrl(imgPath, 3600);
+          imageUrl = signed?.signedUrl || "";
+        }
+      }
+
+      return jsonResp({
+        drawing: drw,
+        imageUrl,
+        balloons: bRows || [],
+      });
+    }
+
+    if (action === "save_raw_material_inspection") {
+      const r = body.lot || {};
+      const cleanGrn = String(r.grn_number || "").trim();
+      if (!cleanGrn) return jsonResp({ error: "GRN Number is required." }, 400);
+      const row = {
+        company_key: companyKey,
+        grn_number: cleanGrn,
+        heat_lot_no: String(r.heat_lot_no || "").trim(),
+        supplier_name: String(r.supplier_name || "").trim(),
+        po_id: r.po_id || null,
+        po_number: String(r.po_number || "").trim(),
+        part_no: String(r.part_no || "").trim(),
+        material_grade: String(r.material_grade || "").trim(),
+        received_qty: Math.max(0, Math.round(Number(r.received_qty) || 0)),
+        accepted_qty: Math.max(0, Math.round(Number(r.accepted_qty) || 0)),
+        rejected_qty: Math.max(0, Math.round(Number(r.rejected_qty) || 0)),
+        received_date: r.received_date || new Date().toISOString().slice(0, 10),
+        mtc_verified: Boolean(r.mtc_verified),
+        mtc_ref_no: String(r.mtc_ref_no || "").trim(),
+        chemical_ok: Boolean(r.chemical_ok),
+        hardness_spec: String(r.hardness_spec || "").trim(),
+        hardness_actual: String(r.hardness_actual || "").trim(),
+        visual_ok: Boolean(r.visual_ok),
+        dimensional_ok: Boolean(r.dimensional_ok),
+        dimensional_checks: Array.isArray(r.dimensional_checks) ? r.dimensional_checks : [],
+        status: String(r.status || "pending"),
+        inspector_name: String(r.inspector_name || "").trim(),
+        remarks: String(r.remarks || "").trim(),
+        inspected_at: new Date().toISOString(),
+      };
+      if (r.id) {
+        const { data, error } = await db
+          .from("mfg_raw_material_inspections")
+          .update(row)
+          .eq("id", String(r.id))
+          .eq("company_key", companyKey)
+          .select("*")
+          .single();
+        if (error) throw error;
+        return jsonResp({ lot: data });
+      }
+      const { data, error } = await db
+        .from("mfg_raw_material_inspections")
+        .insert(row)
+        .select("*")
+        .single();
+      if (error) throw error;
+      return jsonResp({ lot: data });
+    }
+
+    if (action === "delete_raw_material_inspection") {
+      const id = String(body.id || "");
+      const { error } = await db
+        .from("mfg_raw_material_inspections")
+        .delete()
+        .eq("id", id)
+        .eq("company_key", companyKey);
+      if (error) throw error;
+      return jsonResp({ ok: true });
     }
 
     return jsonResp({ error: `Unknown action: ${action}` }, 400);
