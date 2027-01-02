@@ -49,18 +49,26 @@ PFD OPERATIONS TO PLAN:
 ${opsList}
 
 YOUR JOB:
-Read EVERY dimension, tolerance, GD&T symbol, thread callout, surface finish (Ra), and title-block field from the attached 2D Engineering Drawing accurately, and map the EXACT dimensions to each operation so our 2D Process Control Plan generator has 100% accurate data (zero hallucinations).
+Read the exact dimensions, tolerances, GD&T, and title block printed on the attached 2D Engineering Drawing, and map ONLY the parameters explicitly requested in each operation's "PFD Product Chars" — ZERO padding, ZERO hallucinated numbers, ZERO borrowing from other operations!
 
-STRICT ENGINEERING RULES:
-1. NEVER invent tolerances or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing! If a machined dimension has no explicit tolerance, use the drawing's general tolerance (e.g. ±0.25) or mark raw/forged envelope dims as "(Ref)" / "±1.0".
-2. NEVER mix features between operations:
-   - Incoming Inspection (OP10): ONLY raw forging/casting envelope checks (overall raw length, raw OD/height, raw material grade & hardness, forging integrity). Do NOT put finish machined bores here.
-   - Rough Turning / ID Rough Turning (e.g. OP20): ONLY the ID bore(s), one-side face, and outer face/step actually cut in that turning setup. Explicitly list features from OTHER ops (like cross-bore, tapping, total milled length) under "excludeFeatures".
-   - Finish / HMC / Cross-Bore / Drilling & Tapping (e.g. OP30): ONLY the dimensions machined in that setup (total length, center distance, finish cross-bore ID with exact tolerance, tapped holes, perpendicularity/runout GD&T, surface roughness Ra).
-3. NEVER put CNC cutting parameters ("Spindle Speed", "Feed Rate", "Tool Life") in "controlRows". Every row MUST be a real dimensional, GD&T, surface finish, or material/visual inspection characteristic from the drawing/PFD.
-4. Keep 4 to 6 crisp "controlRows" per operation, numbered "1", "2", "3", ... matching the exact circled balloons to draw on that sheet. Match realistic gauges (e.g. Bore Gauge / Bore Micrometer for tight bores, Vernier Caliper for ±0.25+ lengths, Thread Plug/Ring Gauge for threads, CMM for GD&T).
+STRICT ZERO-HALLUCINATION RULES (MANDATORY):
+1. STRICT PFD-ONLY PARAMETER RULE:
+   - Look at each operation's "PFD Product Chars" column above. Output ONLY rows that directly correspond to the items listed in THAT operation's PFD Product Chars!
+   - If the PFD lists only 2 characteristics (for example: "ID and One Side Face, Outer Face Dimension"), output ONLY 2 or 3 rows (e.g., Main Bore ID, One Side Face / Width, Outer Face / OD). DO NOT pad to 5 rows!
+   - NEVER add Surface Roughness (Ra) as a row unless "Surface Finish" or "Ra" is explicitly written in that operation's PFD Product Chars!
+   - NEVER add CNC cutting parameters ("Spindle Speed", "Feed Rate", "Tool Life") in "controlRows".
+2. VERIFY EVERY NUMBER ON THE 2D DRAWING:
+   - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! NEVER invent numbers (like 48 or 153) or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing!
+   - If a dimension on the drawing has no explicit tolerance, write the nominal with the drawing's general tolerance (e.g. ±0.25) or "(Ref)" for raw/forged surfaces.
+3. NEVER MIX FEATURES BETWEEN OPERATIONS:
+   - Incoming Inspection (OP10): ONLY raw forging/casting envelope checks (raw length/OD, material grade, hardness, forging integrity).
+   - ID Rough Turning / Turning (e.g. OP20 on CNC Turning): ONLY the main turned ID bore, one-side face, and outer face/OD actually cut on the lathe. Explicitly put ALL other-op features (cross-bore Ø65.1, total length 240, center distance 108, tapped holes M10x1.5, detail views) into "excludeFeatures"!
+   - Finish / HMC / Cross-Bore / Drilling & Tapping (e.g. OP30): ONLY the dimensions machined in that setup.
+4. MACHINE-SPECIFIC CLAMPING LOGIC ("fixtureSetup"):
+   - For CNC Turning / Lathe: 3-jaw chuck CLAMPs symmetrically on the cylindrical outer OD/body around the turning centerline, RESTs against the back datum shoulder, LOCATEs on the main bore axis.
+   - For HMC / VMC / Milling / Drilling: Fixture RESTs on the previously machined datum face, LOCATEs on the previously machined bore/axis, and CLAMPs from above.
 5. Read the EXACT Title Block values from the attached 2D drawing ("partNo", "partName", "drawingRev", "material", "weightKg").
-6. Write a vivid, exact "partGeometrySummary" describing the true 2D silhouette of this part from the drawing — explicitly naming any protruding eye boss, clevis, trunnion pins, flange, or asymmetric feature so the 2D renderer NEVER simplifies the part into a plain symmetric cylinder/bushing!
+6. Write a concise, exact "partGeometrySummary" describing the true 2D silhouette of this part from the drawing (including any asymmetric eye boss, clevis, pins, or flange).
 
 Reply with ONLY valid JSON (no markdown fences) matching this exact schema:
 {
@@ -75,14 +83,14 @@ Reply with ONLY valid JSON (no markdown fences) matching this exact schema:
   "operations": [
     {
       "id": "exact id from PFD list above",
-      "viewsToDraw": "exact 2D views copied from the reference drawing (e.g. 'Hatched 2D SECTION A-A showing the full cylinder body AND protruding eye boss + 2D End View')",
-      "fixtureSetup": "exact CLAMP (T-arrow), REST (down arrow), and LOCATE (triangle) contact surfaces ON SECTION A-A ONLY for this machine",
-      "excludeFeatures": "comma-separated features belonging to OTHER operations that must NOT be dimensioned on this sheet",
+      "viewsToDraw": "ONLY 2 clean 2D views needed for this op (e.g. 'Hatched 2D SECTION A-A + 2D Side View — omit all detail views and duplicate sections')",
+      "fixtureSetup": "exact machine-appropriate CLAMP (T-arrow), REST (down arrow), and LOCATE (triangle) contact surfaces ON SECTION A-A ONLY",
+      "excludeFeatures": "comma-separated list of ALL dimensions, holes, taps, and detail views belonging to OTHER operations that must be ERASED from this sheet",
       "controlRows": [
         {
           "balloonNo": "1",
-          "parameter": "Short crisp parameter name (e.g. Main Bore ID Rough)",
-          "specification": "Exact value & tolerance from drawing (e.g. Ø154.5 +0.1/0)",
+          "parameter": "Exact parameter matching PFD (e.g. Main Bore ID Rough)",
+          "specification": "Exact value & tolerance actually printed on the 2D drawing",
           "measuringMethod": "Vernier Caliper / Bore Gauge / Depth Micrometer / Thread Plug Gauge / CMM"
         }
       ]
@@ -150,59 +158,71 @@ function buildProcessControlPlanPrompt(params: {
     op.operation.toLowerCase().includes("incoming") ||
     op.operation.toLowerCase().includes("inward") ||
     op.step === 0;
+  const isTurning = op.machine.toLowerCase().includes("turning") || op.operation.toLowerCase().includes("turning");
 
   const hasGroundedSpecs = Array.isArray(params.mappedSpecs) && params.mappedSpecs.length > 0;
+  const rowCount = hasGroundedSpecs ? Math.min(6, params.mappedSpecs!.length) : 3;
+
   const specsLines = hasGroundedSpecs
     ? params.mappedSpecs!
         .slice(0, 6)
         .map((s, idx) => {
           const bNo = s.balloonNo && s.balloonNo !== "-" ? `(${s.balloonNo})` : "-";
-          return `  Sl ${idx + 1} | Ref ${bNo} | ${s.parameter || "Dimension"} | ${
-            s.specification || "As per Drg"
-          } | ${s.measuringMethod || "Vernier / Bore Gauge"} | 1st pc & Every 5 pcs | Setup approval & 1/Shift | RW/REJ`;
+          return `  Row ${idx + 1}: Sl no="${idx + 1}" | Ballooning Ref="${bNo}" | Parameter="${
+            s.parameter || "Dimension"
+          }" | Specification="${s.specification || "As per Drg"}" | Measurement Method="${
+            s.measuringMethod || "Vernier / Bore Gauge"
+          }" | Operator Freq="1st pc & 1/5 pcs" | Quality Inspector Freq="Setup & 1/Shift" | Reaction Plan="RW/REJ"`;
         })
         .join("\n")
-    : `  Create 4 to 5 dimensional rows ONLY from the reference drawing (NEVER invent H7/h7 fits or Spindle Speed/Feed Rate/Tool Life):
-  - Product Characteristics: ${op.productChars || "Dimensions as per drawing"}
-  - Control Method: ${op.controlMethod || "First-Piece Setup Inspection & In-Process Check"}`;
+    : `  Render ONLY rows matching these exact PFD characteristics (DO NOT invent extra rows, DO NOT add Ra/Spindle Speed/Feed Rate):
+  - PFD Product Characteristics: ${op.productChars || "Dimensions as per drawing"}
+  - Operator Freq="1st pc & 1/5 pcs" | Quality Inspector Freq="Setup & 1/Shift" | Reaction Plan="RW/REJ"`;
 
   const geometryLock = ctx.partGeometrySummary
-    ? `VISUAL-TRACE GEOMETRY LOCK (MANDATORY):
-${ctx.partGeometrySummary}
-TRACE/COPY the exact 2D part silhouette, protruding bosses/eyes/pins, bores, and proportions directly from the attached reference engineering drawing. DO NOT simplify the part into a generic symmetric cylinder, spool, or bushing!`
-    : `VISUAL-TRACE GEOMETRY LOCK (MANDATORY):
-TRACE/COPY the exact 2D part silhouette — INCLUDING all protruding eyes, bosses, clevises, pins, lugs, and bores — directly from the attached reference engineering drawing. Even for CNC Turning, DO NOT delete asymmetric bosses or replace the part with a generic symmetric spool/bushing!`;
+    ? `PART SILHOUETTE LOCK:\n${ctx.partGeometrySummary}\nPreserve this EXACT 2D part outline and proportions from the attached reference drawing (keep all protruding eyes/bosses/lugs — NEVER morph into a plain symmetric cylinder).`
+    : `PART SILHOUETTE LOCK: Preserve the EXACT 2D part outline and proportions from the attached reference drawing (keep all protruding eyes/bosses/lugs — NEVER morph into a plain symmetric cylinder).`;
+
+  const defaultFixture = isTurning
+    ? `CNC TURNING LATHE FIXTURE: Show blue CLAMP (T-arrows) gripping symmetrically on the outer cylindrical body/OD around the turning axis, REST (down arrow) against the back shoulder face, and LOCATE (filled triangle) on the main bore centerline — ALL ON SECTION A-A ONLY.`
+    : `MACHINING FIXTURE: Show blue REST (down arrow) on the datum face, LOCATE (filled triangle) on the datum bore/axis, and CLAMP (T-arrow) holding down from above — ALL ON SECTION A-A ONLY.`;
 
   const viewsBlock = isIncoming
-    ? `- LEFT & CENTER 2D DRAWING ZONE: Trace 2 clean pure-2D black-line orthographic views (${ctx.viewsToDraw || "Front View + Side/Section View"}) directly from the attached reference drawing showing the full raw forging/casting silhouette. Strip unrelated finish tolerances and overlay ONLY the blue dimensions + inline circled balloons from the Control Details table.`
-    : `- LEFT & CENTER 2D DRAWING ZONE: Trace clean pure-2D black-line views (${ctx.viewsToDraw || "Large hatched 2D SECTION A-A + matching 2D Orthographic Front/Side View"}) directly from the attached reference drawing, preserving the FULL true part silhouette for ${opCode} (${op.operation}) on ${op.machine}:
-  • INLINE BALLOONS RULE: Place each circled balloon (①, ②, ③...) DIRECTLY ADJACENT to its blue dimension number on the dimension line — NEVER draw separate orphan balloon leader arrows pointing to corners or empty flanges! Every balloon number in the table must appear EXACTLY ONCE.
-  • FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || `Place crisp blue CLAMP (T-arrow), REST (down arrow), and LOCATE (filled triangle) symbols directly on the contact faces of SECTION A-A showing how ${op.machine} holds the part.`} DO NOT place stray clamping arrows or random letters (like "E ->") on the End/Side view!
-  • SURFACE FINISH: ONLY draw Ra roughness symbols if explicitly listed in the Control Details table — never add duplicate or clipped Ra symbols.
-  ${ctx.excludeFeatures ? `• EXCLUDE OTHER-OP FEATURES: Do NOT dimension ${ctx.excludeFeatures}.` : ""}`;
+    ? `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY):
+  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Front View + 1 Side/Section View"}) preserving the exact part silhouette from the reference drawing.
+  • ERASE ALL existing black dimension lines, detail zooms, and tapped-hole callouts from the reference drawing!
+  • Draw ONLY the ${rowCount} active dimensions from the Control Details table in BRIGHT BLUE with inline circled balloons (①, ②, ...) directly beside each blue dimension.`
+    : `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY — NO DUPLICATE SECTIONS, NO DETAIL CALLOUTS):
+  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Large Hatched 2D SECTION A-A + 1 Matching 2D Side/End View"}) preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}).
+  • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, detail views (Detail A/B/C/X, tapped hole details), and ALL other-operation dimensions from the reference drawing! ${
+    ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
+  }
+  • BRIGHT BLUE ACTIVE DIMENSIONS ONLY: Draw ZERO black dimensions anywhere on the drawing. Draw ONLY the exact ${rowCount} active dimensions listed in the Control Details table in crisp BRIGHT BLUE lines/text!
+  • INLINE BALLOONS (1-TO-1): Place each circled blue balloon (①, ②, ...) DIRECTLY BESIDE its bright blue dimension value on the dimension line. Every balloon in the table must appear EXACTLY ONCE on its true feature — NEVER float orphan balloons in empty metal walls or corners.
+  • FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} NEVER put fixture symbols on the Side/End view!`;
 
-  return `Create an ultra-clean A3 landscape (16:9) SolidWorks/AutoCAD PURE 2D "PROCESS CONTROL PLAN" engineering drawing for ${opCode} (${op.operation.toUpperCase()}) of "${partName}" (Part No. ${partNo}, Rev ${rev}, Material: ${material}, Weight: ${weight}, Machine: ${op.machine}).
+  return `Create an ultra-clean A3 landscape (16:9) SolidWorks/AutoCAD PURE 2D "PROCESS CONTROL PLAN" sheet for ${opCode} (${op.operation.toUpperCase()}) of "${partName}" (Part No. ${partNo}, Rev ${rev}, Material: ${material}, Weight: ${weight}, Machine: ${op.machine}).
 
 ${geometryLock}
 
-STRICT ZERO-ERROR CAD RULES:
-1. PURE 2D ONLY: Black-line 2D orthographic & hatched 2D cross-section views on pure white background. ZERO 3D isometric views, ZERO 3D cutaways, ZERO shaded 3D solids.
-2. EXACT TABLE ONLY: In "Control Details - ${opCode}", write plain uncircled digits (1, 2, 3...) in "Sl no" and circled numbers (①, ②, ③...) ONLY in "Ballooning Ref". Render ONLY the exact rows below — NEVER add Spindle Speed, Feed Rate, Tool Life, or unrequested fits.
-3. REAL ISO SYMBOLS ONLY: Never write literal text "GD&T" inside a frame; use real ISO symbols (⊥, ◎, //, ↗, Ra) only when specified in the table.
-4. EXACT A3 BORDER GRID: Top & bottom zones strictly "8 | 7 | 6 | 5 | 4 | 3 | 2 | 1" left-to-right; left & right zones strictly "D | C | B | A" top-to-bottom.
+MANDATORY ZERO-ERROR RULES:
+1. PURE 2D ONLY: Black-line 2D orthographic & hatched 2D cross-section views on pure white background. ZERO 3D isometric views, ZERO 3D cutaways, ZERO shaded 3D models.
+2. EXACT TABLE ROWS ONLY (${rowCount} ROWS TOTAL): Render ONLY the exact rows listed below — DO NOT add extra rows, DO NOT add unrequested Ra roughness rows, DO NOT add Spindle Speed/Feed Rate/Tool Life!
+3. EXACT TABLE TEXT: Write plain uncircled digits (1, 2, 3...) in "Sl no" and circled numbers (①, ②, ③...) ONLY in "Ballooning Ref". In Operator Freq write "1st pc & 1/5 pcs", in Quality Inspector Freq write "Setup & 1/Shift", and in Reaction Plan write "RW/REJ" — NEVER write "10% / 100%", "10% / Sample", or "Segregate & Rectify/Scrap"!
+4. EXACT A3 BORDER GRID: Top & bottom border strictly "8 | 7 | 6 | 5 | 4 | 3 | 2 | 1" left-to-right; left & right border strictly "D | C | B | A" top-to-bottom.
 
 A3 SHEET LAYOUT:
-- TOP-RIGHT TABLE ("Control Details - ${opCode}"): Columns: Sl no | Ballooning Ref | Parameter | Specification | Measurement Method | Operator (Inspection Freq / Record Freq) | Quality Inspector (Inspection Freq / Record Freq) | Reaction Plan.
+- TOP-RIGHT TABLE ("Control Details - ${opCode}"): Crisp black-bordered table with columns: Sl no | Ballooning Ref | Parameter | Specification | Measurement Method | Operator (Insp / Rec Freq) | Quality Inspector (Insp / Rec Freq) | Reaction Plan.
 ${specsLines}
 ${viewsBlock}
 - BOTTOM-LEFT NOTES (compact clean black CAD font):
   "NOTE:" 1. USE PROPER DEBURRING TOOL. 2. VISUAL INSPECTION MUST BE 100% REQUIRED. 3. REMOVE ALL BURRS & SHARP EDGES. 4. ENSURE AFTER DEBURRING NO SCRATCH AND DENT MARK.
   "PART HANDLING INSTRUCTION:" 1. PUT THE MACHINED PART ON PLASTIC PALLET OR WOODEN BOX CAREFULLY. 2. USE 12mm PLY AND PP SHEET OR FOAM SHEET FOR VERTICAL STORAGE. 3. PALLET MUST BE CLEAN OF DUST, BURRS AND ANY OTHER GARBAGE. 4. KEEP DISTANCE BETWEEN EACH PART FOR AVOIDING SCRATCHES & DAMAGES. 5. USE RUST PREVENTIVE OIL AFTER WASH MACHINING AREA.
 - BOTTOM-CENTER: Blue rectangular stamp "MASTER COPY".
-- BOTTOM-RIGHT TITLE BLOCK: Red header "PROCESS CONTROL PLAN". Left legend: CLAMP (T-arrow), REST (down arrow), LOCATE (filled triangle). Fields:
+- BOTTOM-RIGHT TITLE BLOCK: Red header "PROCESS CONTROL PLAN". Left legend: CLAMP (T-arrow), REST (down arrow), LOCATE (filled triangle). Exact fields:
   OP. NAME: ${op.operation.toUpperCase()} | OP. NO.: ${opCode} | PART NO.: ${partNo} | DRW. NO.: ${partNo} | D. REV. NO.: ${rev} | MACHINE: ${op.machine} | MATERIAL: ${material} | WEIGHT: ${weight} | SCALE: NTS | THIRD ANGLE PROJ. | SIZE: A3 | PREPARED: ${preparedBy} | APPROVED: ${approvedBy} | DATE: ${dateStr} | PART NAME: ${partName} | SHEET: ${sheetStr} | PROCESS PLAN NO.: ${docNo} | REV. NO.: ${rev}.
 ${params.extraNotes ? `\nUSER TWEAK:\n${params.extraNotes}\n` : ""}
-Keep every CAD line, hatch, inline balloon, table border, and text label razor-sharp and 100% legible like a real SolidWorks engineering PDF export.`;
+Keep every CAD line, hatch, bright-blue dimension, inline balloon, table border, and text label razor-sharp and 100% legible like a real SolidWorks engineering PDF export.`;
 }
 
 async function runReplicateWithRetry(token: string, url: string, input: Record<string, unknown>) {
@@ -289,7 +309,6 @@ Deno.serve(async (req: Request) => {
 
       const planPrompt = buildEngineeringPlannerPrompt(operations);
 
-      // 1) Prefer ultra-fast, low-cost gemini-2.5-flash-lite directly if GEMINI_API_KEY is available
       if (geminiKey) {
         try {
           const direct = await runGeminiFlashLiteDirect(geminiKey, planPrompt, drawingImageDataUrl);
@@ -305,7 +324,6 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      // 2) Fallback: Replicate google/gemini-2.5-flash (small & fast)
       const planModel = "google/gemini-2.5-flash";
       const createRes = await runReplicateWithRetry(
         token,
@@ -329,7 +347,7 @@ Deno.serve(async (req: Request) => {
       });
     }
 
-    // STAGE 1: Poll (for Replicate fallback)
+    // STAGE 1: Poll (Replicate fallback)
     if (action === "poll_plan") {
       const predictionId = String(body.predictionId || "");
       if (!predictionId) return jsonResp({ error: "Missing predictionId" }, 400);

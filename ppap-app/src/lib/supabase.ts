@@ -1225,7 +1225,7 @@ export async function planProcessDrawingsAI(opts: {
     processChars?: string;
     controlMethod?: string;
   }>;
-}): Promise<ProcessDrawingVisionPlan | null> {
+}): Promise<{ plan: ProcessDrawingVisionPlan | null; model?: string; error?: string }> {
   const startedAt = Date.now();
   try {
     const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
@@ -1237,23 +1237,28 @@ export async function planProcessDrawingsAI(opts: {
       body: JSON.stringify({ action: 'plan', ...opts }),
     });
     const startJson = await startRes.json();
-    if (!startRes.ok) return null;
+    if (!startRes.ok) {
+      return { plan: null, error: startJson?.error || `Planner HTTP ${startRes.status}` };
+    }
 
-    // Fast path: direct gemini-2.5-flash-lite returns plan immediately without polling!
     if (startJson.status === 'succeeded' && startJson.plan) {
+      const model = String(startJson.model || 'gemini-2.5-flash-lite');
       logAiCall({
         featureName: 'process_drawing_plan',
-        aiModel: String(startJson.model || 'gemini-2.5-flash-lite'),
+        aiModel: model,
         endpoint: 'ppap-process-drawing',
         requestSummary: { opCount: opts.operations.length },
         status: 'succeeded',
         durationMs: Date.now() - startedAt,
       });
-      return startJson.plan as ProcessDrawingVisionPlan;
+      return { plan: startJson.plan as ProcessDrawingVisionPlan, model };
     }
 
-    if (!startJson.predictionId) return null;
+    if (!startJson.predictionId) {
+      return { plan: null, error: 'Planner returned no predictionId.' };
+    }
 
+    const model = String(startJson.model || 'google/gemini-2.5-flash');
     for (let i = 0; i < 45; i++) {
       await new Promise((r) => setTimeout(r, 1500));
       const pollRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
@@ -1268,21 +1273,21 @@ export async function planProcessDrawingsAI(opts: {
       if (pollJson.status === 'succeeded' && pollJson.plan) {
         logAiCall({
           featureName: 'process_drawing_plan',
-          aiModel: 'google/gemini-2.5-flash',
+          aiModel: model,
           endpoint: 'ppap-process-drawing',
           requestSummary: { opCount: opts.operations.length },
           status: 'succeeded',
           durationMs: Date.now() - startedAt,
         });
-        return pollJson.plan as ProcessDrawingVisionPlan;
+        return { plan: pollJson.plan as ProcessDrawingVisionPlan, model };
       }
       if (pollJson.status === 'failed' || pollJson.status === 'canceled') {
-        return null;
+        return { plan: null, error: pollJson.error || 'Vision planner failed.' };
       }
     }
-    return null;
-  } catch {
-    return null;
+    return { plan: null, error: 'Vision planner timed out.' };
+  } catch (err: any) {
+    return { plan: null, error: err?.message || String(err) };
   }
 }
 

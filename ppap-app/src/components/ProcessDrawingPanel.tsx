@@ -306,6 +306,7 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
   // Generated Sheets State (keyed by SheetGroup.id)
   const [sheets, setSheets] = useState<Record<string, GeneratedSheet>>({});
   const [visionPlan, setVisionPlan] = useState<ProcessDrawingVisionPlan | null>(null);
+  const [plannerWarning, setPlannerWarning] = useState<string | null>(null);
   const [planningStage, setPlanningStage] = useState(false);
   const [batchRunning, setBatchRunning] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
@@ -808,6 +809,100 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
     }
   }
 
+  async function runVisionPlanner(targetPlans: ResolvedSheetPlan[]): Promise<ProcessDrawingVisionPlan | null> {
+    if (!drawing || targetPlans.length === 0) return null;
+    setPlannerWarning(null);
+    setPlanningStage(true);
+    try {
+      const compactDrawing = await resizeDataUrlForUpload(drawing.dataUrl, 1600);
+      const { plan: vp, model, error: planErr } = await planProcessDrawingsAI({
+        drawingImageDataUrl: compactDrawing,
+        operations: targetPlans.map((p) => ({
+          id: p.id,
+          step: p.primaryStepNo,
+          opLabel: p.opLabel,
+          operation: p.operation,
+          machine: p.machine,
+          productChars: p.productChars,
+          processChars: p.processChars,
+          controlMethod: p.controlMethod,
+        })),
+      });
+      if (vp) {
+        setVisionPlan(vp);
+        if (!partNo && vp.header?.partNo) setPartNo(vp.header.partNo);
+        if (!material && vp.header?.material) setMaterial(vp.header.material);
+        if (!weightKg && vp.header?.weightKg) setWeightKg(vp.header.weightKg);
+        onToast(`Mapped PFD specs via ${model || 'Flash-Lite'} — review or edit below before generating!`);
+        return vp;
+      }
+      setPlannerWarning(
+        `Pre-analysis (${model || 'Flash-Lite'}) did not return grounded specs${
+          planErr ? `: ${planErr}` : ''
+        }. Check your PFD or retry "Preview PFD Specs" before generating.`
+      );
+      return null;
+    } finally {
+      setPlanningStage(false);
+    }
+  }
+
+  function updatePlannedRow(
+    opId: string,
+    rowIdx: number,
+    field: 'parameter' | 'specification' | 'measuringMethod',
+    value: string
+  ) {
+    setVisionPlan((prev) => {
+      if (!prev?.operations) return prev;
+      return {
+        ...prev,
+        operations: prev.operations.map((op) => {
+          if (op.id !== opId) return op;
+          const rows = [...(op.controlRows || [])];
+          if (rows[rowIdx]) rows[rowIdx] = { ...rows[rowIdx], [field]: value };
+          return { ...op, controlRows: rows };
+        }),
+      };
+    });
+  }
+
+  function removePlannedRow(opId: string, rowIdx: number) {
+    setVisionPlan((prev) => {
+      if (!prev?.operations) return prev;
+      return {
+        ...prev,
+        operations: prev.operations.map((op) => {
+          if (op.id !== opId) return op;
+          const rows = (op.controlRows || [])
+            .filter((_, i) => i !== rowIdx)
+            .map((r, i) => ({ ...r, balloonNo: String(i + 1) }));
+          return { ...op, controlRows: rows };
+        }),
+      };
+    });
+  }
+
+  function addPlannedRow(opId: string) {
+    setVisionPlan((prev) => {
+      if (!prev?.operations) return prev;
+      return {
+        ...prev,
+        operations: prev.operations.map((op) => {
+          if (op.id !== opId) return op;
+          const rows = [...(op.controlRows || [])];
+          rows.push({
+            balloonNo: String(rows.length + 1),
+            parameter: 'New Parameter',
+            specification: 'As per Drg',
+            measuringMethod: 'Vernier Caliper',
+          });
+          return { ...op, controlRows: rows };
+        }),
+      };
+    });
+  }
+
   async function handleGenerateAllParallel() {
     if (!drawing) {
       setError('Please upload an Engineering Drawing (or click "Load Sample") first.');
@@ -822,22 +917,11 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
     try {
       const compactDrawing = await resizeDataUrlForUpload(drawing.dataUrl, 1600);
 
-      // Stage 1: Lightweight Gemini Flash-Lite pre-analysis of 2D drawing + PFD
-      setPlanningStage(true);
-      const vp = await planProcessDrawingsAI({
-        drawingImageDataUrl: compactDrawing,
-        operations: selectedPlans.map((p) => ({
-          id: p.id,
-          step: p.primaryStepNo,
-          opLabel: p.opLabel,
-          operation: p.operation,
-          machine: p.machine,
-          productChars: p.productChars,
-          processChars: p.processChars,
-          controlMethod: p.controlMethod,
-        })),
-      });
-      setPlanningStage(false);
+      // Reuse already-reviewed/edited visionPlan if it covers all selected ops, otherwise run Stage 1
+      const hasAllPlanned =
+        visionPlan &&
+        selectedPlans.every((p) => visionPlan.operations?.some((o) => o.id === p.id));
+      const vp = hasAllPlanned ? visionPlan : await runVisionPlanner(selectedPlans);
 
       const resolvedHeader = {
         partNo: partNo || vp?.header?.partNo || '',
@@ -846,12 +930,6 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
         material: material || vp?.header?.material || '',
         weightKg: weightKg || vp?.header?.weightKg || '',
       };
-      if (vp) {
-        setVisionPlan(vp);
-        if (!partNo && vp.header?.partNo) setPartNo(vp.header.partNo);
-        if (!material && vp.header?.material) setMaterial(vp.header.material);
-        if (!weightKg && vp.header?.weightKg) setWeightKg(vp.header.weightKg);
-      }
 
       // Stage 2: Render pure 2D A3 sheets in parallel
       const results = await Promise.all(
@@ -887,25 +965,8 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
     if (!drawing) return;
     const compactDrawing = await resizeDataUrlForUpload(drawing.dataUrl, 1600);
     let vp = visionPlan;
-    if (!vp) {
-      setPlanningStage(true);
-      vp = await planProcessDrawingsAI({
-        drawingImageDataUrl: compactDrawing,
-        operations: [
-          {
-            id: plan.id,
-            step: plan.primaryStepNo,
-            opLabel: plan.opLabel,
-            operation: plan.operation,
-            machine: plan.machine,
-            productChars: plan.productChars,
-            processChars: plan.processChars,
-            controlMethod: plan.controlMethod,
-          },
-        ],
-      });
-      setPlanningStage(false);
-      if (vp) setVisionPlan(vp);
+    if (!vp || !vp.operations?.some((o) => o.id === plan.id)) {
+      vp = await runVisionPlanner([plan]);
     }
     const updated = await generateSingleSheet(
       plan,
@@ -1033,6 +1094,21 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
 
           <button
             type="button"
+            onClick={() => void runVisionPlanner(selectedPlans)}
+            disabled={planningStage || batchRunning || !drawing || selectedPlans.length === 0}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            title="Preview & edit exact PFD parameters extracted from the 2D drawing before rendering images"
+          >
+            {planningStage ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckSquare className="h-3.5 w-3.5" />
+            )}
+            Preview PFD Specs
+          </button>
+
+          <button
+            type="button"
             onClick={handleGenerateAllParallel}
             disabled={batchRunning || !drawing || selectedPlans.length === 0}
             className="hidden sm:inline-flex min-h-[40px] items-center gap-2 rounded-xl bg-[#EA580C] px-5 py-2 text-xs font-bold text-white shadow-sm hover:bg-[#C2410C] disabled:opacity-50"
@@ -1145,6 +1221,22 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
         <div className="flex items-start gap-2.5 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-700 sm:text-sm">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {plannerWarning && (
+        <div className="flex items-start justify-between gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-800">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+            <span>{plannerWarning}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setPlannerWarning(null)}
+            className="text-amber-600 hover:text-amber-900"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
       )}
 
@@ -1575,6 +1667,106 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
         )}
       </div>
 
+      {/* Editable Stage-1 PFD Spec Preview (verify exact table rows BEFORE generating images) */}
+      {visionPlan?.operations && visionPlan.operations.length > 0 && (
+        <div className="rounded-2xl border border-emerald-200/90 bg-white p-4 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-zinc-900">
+                Verified PFD Control Table Preview (Editable Before Render)
+              </h3>
+              <p className="text-xs text-zinc-500">
+                Only these exact rows will be drawn on each A3 sheet. Edit, remove, or add rows before clicking Generate.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setVisionPlan(null)}
+              className="text-xs font-semibold text-zinc-500 hover:text-zinc-800"
+            >
+              Clear Preview
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            {selectedPlans.map((plan) => {
+              const plannedOp = visionPlan.operations?.find((o) => o.id === plan.id);
+              if (!plannedOp) return null;
+              const rows = plannedOp.controlRows || [];
+              return (
+                <div
+                  key={plan.id}
+                  className="rounded-xl border border-zinc-200 bg-zinc-50/60 p-3 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                        {plan.opLabel}
+                      </span>
+                      <span className="truncate text-xs font-bold text-zinc-900">
+                        {plan.operation}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => addPlannedRow(plan.id)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[10px] font-bold text-zinc-700 hover:text-orange-600"
+                    >
+                      <Plus className="h-3 w-3" /> Row
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    {rows.map((r, rIdx) => (
+                      <div
+                        key={rIdx}
+                        className="grid grid-cols-12 items-center gap-1.5 rounded-lg bg-white p-1.5 border border-zinc-200/80"
+                      >
+                        <span className="col-span-1 text-center text-[11px] font-bold text-orange-600">
+                          ({r.balloonNo || rIdx + 1})
+                        </span>
+                        <input
+                          value={r.parameter}
+                          onChange={(e) =>
+                            updatePlannedRow(plan.id, rIdx, 'parameter', e.target.value)
+                          }
+                          className="col-span-4 rounded border border-zinc-200 px-1.5 py-1 text-[11px] font-medium text-zinc-900"
+                          placeholder="Parameter"
+                        />
+                        <input
+                          value={r.specification}
+                          onChange={(e) =>
+                            updatePlannedRow(plan.id, rIdx, 'specification', e.target.value)
+                          }
+                          className="col-span-3 rounded border border-zinc-200 px-1.5 py-1 text-[11px] font-semibold text-blue-700"
+                          placeholder="Spec"
+                        />
+                        <input
+                          value={r.measuringMethod}
+                          onChange={(e) =>
+                            updatePlannedRow(plan.id, rIdx, 'measuringMethod', e.target.value)
+                          }
+                          className="col-span-3 rounded border border-zinc-200 px-1.5 py-1 text-[11px] text-zinc-700"
+                          placeholder="Gauge"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => removePlannedRow(plan.id, rIdx)}
+                          className="col-span-1 flex justify-center text-zinc-400 hover:text-red-600"
+                          title="Delete row"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Generated A3 Sheets Gallery */}
       {selectedPlans.some((p) => sheets[p.id]) && (
         <div className="space-y-4">
@@ -1718,6 +1910,21 @@ export const ProcessDrawingPanel: React.FC<Props> = ({
               PDF ({readySheets.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => void runVisionPlanner(selectedPlans)}
+            disabled={planningStage || batchRunning || !drawing || selectedPlans.length === 0}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50"
+            title="Preview & edit exact PFD parameters extracted from the 2D drawing before rendering images"
+          >
+            {planningStage ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <CheckSquare className="h-3.5 w-3.5" />
+            )}
+            Preview PFD Specs
+          </button>
+
           <button
             type="button"
             onClick={handleGenerateAllParallel}
