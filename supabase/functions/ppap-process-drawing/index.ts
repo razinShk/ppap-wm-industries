@@ -52,18 +52,18 @@ YOUR JOB:
 Read the exact dimensions, tolerances, GD&T, and title block printed on the attached 2D Engineering Drawing, and map ONLY the parameters explicitly requested in each operation's "PFD Product Chars" — ZERO padding, ZERO hallucinated numbers, ZERO borrowing from other operations!
 
 STRICT ZERO-HALLUCINATION RULES (MANDATORY):
-1. STRICT PFD-ONLY PARAMETER RULE:
+1. STRICT PFD-ONLY PARAMETER RULE (ONE DIMENSION PER ROW):
    - Look at each operation's "PFD Product Chars" column above. Output ONLY rows that directly correspond to the items listed in THAT operation's PFD Product Chars!
-   - If the PFD lists only 2 characteristics (for example: "ID and One Side Face, Outer Face Dimension"), output ONLY 2 or 3 rows (e.g., Main Bore ID, One Side Face / Width, Outer Face / OD). DO NOT pad to 5 rows!
+   - ONE DIMENSION PER ROW: Never cram two separate dimensions into one row! If PFD says "ID and One Side Face, Outer Face Dimension", split into 3 clean rows: Row 1 = Main Bore ID, Row 2 = One Side Face / Width, Row 3 = Outer Face / OD — so every dimension gets its own circled balloon!
    - NEVER add Surface Roughness (Ra) as a row unless "Surface Finish" or "Ra" is explicitly written in that operation's PFD Product Chars!
    - NEVER add CNC cutting parameters ("Spindle Speed", "Feed Rate", "Tool Life") in "controlRows".
 2. VERIFY EVERY NUMBER ON THE 2D DRAWING:
-   - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! NEVER invent numbers (like 48 or 153) or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing!
+   - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! Always preserve BOTH upper and lower tolerance limits (e.g. "Ø154.5 +0.1/0", never drop "/0"). NEVER invent numbers (like 48 or 153) or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing!
    - If a dimension on the drawing has no explicit tolerance, write the nominal with the drawing's general tolerance (e.g. ±0.25) or "(Ref)" for raw/forged surfaces.
-3. NEVER MIX FEATURES BETWEEN OPERATIONS:
+3. NEVER MIX FEATURES BETWEEN OPERATIONS (MAIN BORE vs. CROSS-BORE RULE):
    - Incoming Inspection (OP10): ONLY raw forging/casting envelope checks (raw length/OD, material grade, hardness, forging integrity).
-   - ID Rough Turning / Turning (e.g. OP20 on CNC Turning): ONLY the main turned ID bore, one-side face, and outer face/OD actually cut on the lathe. Explicitly put ALL other-op features (cross-bore Ø65.1, total length 240, center distance 108, tapped holes M10x1.5, detail views) into "excludeFeatures"!
-   - Finish / HMC / Cross-Bore / Drilling & Tapping (e.g. OP30): ONLY the dimensions machined in that setup.
+   - ID Rough Turning / Turning (CNC Turning Lathe, e.g. OP20): ALWAYS cuts the LARGE MAIN CYLINDRICAL BORE (e.g. Ø154.5, Ø197, Ø220.5) and its adjacent side face / outer body OD (e.g. 95, Ø179). NEVER assign a smaller perpendicular cross-bore (e.g. Ø65.1, Ø75) or boss offset (58) to CNC ID Turning — those belong to HMC/VMC! Explicitly put ALL other-op features (cross-bore Ø65.1, total length 240, center distance 108, boss offset 58, tapped holes M10x1.5, detail views) into "excludeFeatures"!
+   - Finish / HMC / Cross-Bore / Drilling & Tapping (e.g. OP30): ONLY the dimensions machined in that setup (total length, center distance, cross-bore ID, tapped holes, GD&T, Ra).
 4. MACHINE-SPECIFIC CLAMPING LOGIC ("fixtureSetup"):
    - For CNC Turning / Lathe: 3-jaw chuck CLAMPs symmetrically on the cylindrical outer OD/body around the turning centerline, RESTs against the back datum shoulder, LOCATEs on the main bore axis.
    - For HMC / VMC / Milling / Drilling: Fixture RESTs on the previously machined datum face, LOCATEs on the previously machined bore/axis, and CLAMPs from above.
@@ -193,14 +193,14 @@ function buildProcessControlPlanPrompt(params: {
   • ERASE ALL existing black dimension lines, detail zooms, and tapped-hole callouts from the reference drawing!
   • Draw ONLY the ${rowCount} active dimensions from the Control Details table in BRIGHT BLUE with inline circled balloons (①, ②, ...) directly beside each blue dimension.`
     : `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY — NO DUPLICATE SECTIONS, NO DETAIL CALLOUTS):
-  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Large Hatched 2D SECTION A-A + 1 Matching 2D Side/End View"}) preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}).
+  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Large Hatched SECTION A-A + 1 Matching Side/End View"}) preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}). Label the section view strictly "SECTION A-A" (NEVER write "2D SECTION A-A").
   • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, detail views (Detail A/B/C/X, tapped hole details), and ALL other-operation dimensions from the reference drawing! ${
     ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
   }
   • BRIGHT BLUE ACTIVE DIMENSIONS ONLY: Draw ZERO black dimensions anywhere on the drawing. Draw ONLY the exact ${rowCount} active dimensions listed in the Control Details table in crisp BRIGHT BLUE lines/text!
   • DIMENSION ORIENTATION RULE (CRITICAL): On a horizontal SECTION A-A, ALL DIAMETERS (Ø) MUST be drawn VERTICALLY spanning top-to-bottom across the bore/OD walls (NEVER horizontally along the length!). ALL LENGTHS / WIDTHS / DEPTHS MUST be drawn HORIZONTALLY spanning left-to-right between faces (NEVER vertically across the bore!).
   • STRICT 1-TO-1 INLINE BALLOONS: Place each circled blue balloon (①, ②, ...) DIRECTLY BESIDE its bright blue dimension value on the dimension line. Every balloon number MUST appear EXACTLY ONCE across the entire sheet — NEVER put two balloons on one dimension line and NEVER repeat a balloon number on both views!
-  • FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} NEVER put fixture symbols on the Side/End view!`;
+  • BRIGHT BLUE FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} Draw all CLAMP (T-arrow), REST (down arrow), and LOCATE (filled triangle) symbols in BRIGHT BLUE (never black), and NEVER put fixture symbols on the Side/End view!`;
 
   return `Create an ultra-clean A3 landscape (16:9) SolidWorks/AutoCAD PURE 2D "PROCESS CONTROL PLAN" sheet for ${opCode} (${op.operation.toUpperCase()}) of "${partName}" (Part No. ${partNo}, Rev ${rev}, Material: ${material}, Weight: ${weight}, Machine: ${op.machine}).
 
@@ -220,7 +220,7 @@ ${viewsBlock}
   "NOTE:" 1. USE PROPER DEBURRING TOOL. 2. VISUAL INSPECTION MUST BE 100% REQUIRED. 3. REMOVE ALL BURRS & SHARP EDGES. 4. ENSURE AFTER DEBURRING NO SCRATCH AND DENT MARK.
   "PART HANDLING INSTRUCTION:" 1. PUT THE MACHINED PART ON PLASTIC PALLET OR WOODEN BOX CAREFULLY. 2. USE 12mm PLY AND PP SHEET OR FOAM SHEET FOR VERTICAL STORAGE. 3. PALLET MUST BE CLEAN OF DUST, BURRS AND ANY OTHER GARBAGE. 4. KEEP DISTANCE BETWEEN EACH PART FOR AVOIDING SCRATCHES & DAMAGES. 5. USE RUST PREVENTIVE OIL AFTER WASH MACHINING AREA.
 - BOTTOM-CENTER: Blue rectangular stamp "MASTER COPY".
-- BOTTOM-RIGHT TITLE BLOCK: Red header "PROCESS CONTROL PLAN". Left legend: CLAMP (T-arrow), REST (down arrow), LOCATE (filled triangle). Exact fields:
+- BOTTOM-RIGHT TITLE BLOCK: Crisp black-bordered title block with bold red header "PROCESS CONTROL PLAN". Place the "LEGEND" box (blue CLAMP T-arrow, blue REST down-arrow, blue LOCATE filled triangle) INSIDE the left column of the Title Block border — NEVER float legend text above the Title Block! Exact fields:
   OP. NAME: ${op.operation.toUpperCase()} | OP. NO.: ${opCode} | PART NO.: ${partNo} | DRW. NO.: ${partNo} | D. REV. NO.: ${rev} | MACHINE: ${op.machine} | MATERIAL: ${material} | WEIGHT: ${weight} | SCALE: NTS | THIRD ANGLE PROJ. | SIZE: A3 | PREPARED: ${preparedBy} | APPROVED: ${approvedBy} | DATE: ${dateStr} | PART NAME: ${partName} | SHEET: ${sheetStr} | PROCESS PLAN NO.: ${docNo} | REV. NO.: ${rev}.
 ${params.extraNotes ? `\nUSER TWEAK:\n${params.extraNotes}\n` : ""}
 Keep every CAD line, hatch, bright-blue dimension, inline balloon, table border, and text label razor-sharp and 100% legible like a real SolidWorks engineering PDF export.`;
