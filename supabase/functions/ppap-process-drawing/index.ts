@@ -59,18 +59,19 @@ STRICT ZERO-HALLUCINATION RULES (MANDATORY):
    - NEVER add CNC cutting parameters ("Spindle Speed", "Feed Rate", "Tool Life") in "controlRows".
 2. VERIFY EVERY NUMBER ON THE 2D DRAWING:
    - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! Always preserve BOTH upper and lower tolerance limits (e.g. "Ø154.5 +0.1/0", never drop "/0").
+   - NEVER invent numbers (like 48 or 153) that are NOT visibly printed on the 2D drawing! If the PFD says "ID and One Side Face, Outer Face Dimension" and the drawing only shows Ø154.5 +0.1/0, 95, and (Ø179), use ONLY those real printed values (never invent 48!).
    - NEVER copy a bore tolerance (like "+0.1/0") onto an unmachined/forged outer diameter (e.g., if OD is "(Ø179)" on the drawing, write "(Ø179) Ref", NOT "Ø179 +0.1/0"!).
-   - Distinguish full face-to-face width (e.g. "95") from internal step depth (e.g. "48") — never label a step depth as full width or draw a depth vertically across a wall.
-   - NEVER invent numbers or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing! If a machined dimension has no explicit tolerance, use the drawing's general tolerance (e.g. ±0.25).
+   - NEVER invent ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing! If a machined dimension has no explicit tolerance, use the drawing's general tolerance (e.g. ±0.25).
 3. NEVER MIX FEATURES BETWEEN OPERATIONS (MAIN BORE vs. CROSS-BORE RULE):
    - Incoming Inspection (OP10): ONLY raw forging/casting envelope checks (raw length/OD, material grade, hardness, forging integrity).
    - ID Rough Turning / Turning (CNC Turning Lathe, e.g. OP20): ALWAYS cuts the LARGE MAIN CYLINDRICAL BORE (e.g. Ø154.5, Ø197, Ø220.5) and its adjacent side face / outer body OD (e.g. 95, Ø179). NEVER assign a smaller perpendicular cross-bore (e.g. Ø65.1, Ø75) or boss offset (58) to CNC ID Turning — those belong to HMC/VMC! Explicitly put ALL other-op features (cross-bore Ø65.1, total length 240, center distance 108, boss offset 58, tapped holes M10x1.5, detail views) into "excludeFeatures"!
    - Finish / HMC / Cross-Bore / Drilling & Tapping (e.g. OP30): ONLY the dimensions machined in that setup (total length, center distance, cross-bore ID, tapped holes, GD&T, Ra).
 4. MACHINE-SPECIFIC CLAMPING LOGIC ("fixtureSetup"):
-   - For CNC Turning / Lathe: 3-jaw chuck CLAMPs symmetrically on the cylindrical outer OD/body around the turning centerline, RESTs against the back datum shoulder, LOCATEs on the main bore axis.
-   - For HMC / VMC / Milling / Drilling: Fixture RESTs on the previously machined datum face, LOCATEs on the previously machined bore/axis, and CLAMPs from above.
+   - IMPORTANT: In "fixtureSetup", describe ONLY geometric surfaces in plain words — NEVER include numeric dimensions (like "Ø179" or "Ø154.5") or datum letters (like "face A") inside "fixtureSetup", because the image model will mistakenly draw those numbers/letters onto the drawing!
+   - For CNC Turning / Lathe: "CLAMP with 2 vertical inward T-arrows on top & bottom outer cylindrical body, REST with down-arrow against back flat face, LOCATE with filled triangle on main bore centerline."
+   - For HMC / VMC / Milling / Drilling: "REST with down-arrows on machined flat datum face, LOCATE with filled triangle on main bore axis, CLAMP with T-arrow from above."
 5. Read the EXACT Title Block values from the attached 2D drawing ("partNo", "partName", "drawingRev", "material", "weightKg").
-6. Write a concise, exact "partGeometrySummary" describing the true 2D silhouette of this part from the drawing (including any asymmetric eye boss, clevis, pins, or flange).
+6. Write a concise, exact "partGeometrySummary" describing the TRUE 2D silhouette & symmetry of this part from the drawing: explicitly state whether the main bore is an OPEN through-bore or blind/closed, and whether bosses/ears/pins are SYMMETRIC on two opposite sides (e.g. Base Eye / Trunnion) or on ONE side only (e.g. Rod Eye). NEVER call a symmetric two-ear part "asymmetric"!
 
 Reply with ONLY valid JSON (no markdown fences) matching this exact schema:
 {
@@ -81,7 +82,7 @@ Reply with ONLY valid JSON (no markdown fences) matching this exact schema:
     "material": "exact material e.g. SAE 1030/1035",
     "weightKg": "exact weight number e.g. 8.51"
   },
-  "partGeometrySummary": "2-sentence exact geometric description of the part's 2D profile, asymmetric bosses/eyes/pins, bores, and proportions from the reference drawing",
+  "partGeometrySummary": "2-sentence exact geometric description of the part's 2D profile, open/closed bore, true symmetry (symmetric 2-ear vs 1-side lug), and proportions from the reference drawing",
   "operations": [
     {
       "id": "exact id from PFD list above",
@@ -196,7 +197,7 @@ function buildProcessControlPlanPrompt(params: {
   • Draw ONLY the ${rowCount} active dimensions from the Control Details table in BRIGHT BLUE — each dimension value printed clearly ONCE with its inline circled balloon (①, ②, ...).`
     : isTurning
     ? `- LEFT & CENTER 2D DRAWING AREA (1 SINGLE LARGE HATCHED "SECTION A-A" ONLY — NO SECOND VIEW!):
-  • Draw ONLY ONE large, centered, crisp black-line hatched "SECTION A-A" view cutting along the lathe turning axis, preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}). Label it strictly "SECTION A-A" (NEVER write "2D SECTION A-A").
+  • Draw ONLY ONE large, centered, crisp black-line hatched "SECTION A-A" view cutting along the lathe turning axis, preserving the EXACT open/through-bore profile and symmetry of the reference drawing for ${opCode} (${op.operation}). If the main bore is an open through-bore in the reference drawing, keep BOTH ends open (NEVER close one end into a cup!). Label it strictly "SECTION A-A" (NEVER write "2D SECTION A-A" and NEVER draw stray section cutting-plane "A →" arrows around SECTION A-A!).
   • DO NOT DRAW A SECOND VIEW, DO NOT DRAW A "2D Side View", AND NEVER COPY ANY 3D ISOMETRIC WIREFRAME FROM THE REFERENCE PDF! Leave clean engineering whitespace between SECTION A-A and the right-hand table.
   • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, detail views, and ALL other-operation dimensions! ${
     ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
