@@ -184,8 +184,8 @@ function buildProcessControlPlanPrompt(params: {
     : `PART SILHOUETTE LOCK: Preserve the EXACT 2D part outline and proportions from the attached reference drawing (keep all protruding eyes/bosses/lugs — NEVER morph into a plain symmetric cylinder).`;
 
   const defaultFixture = isTurning
-    ? `CNC TURNING LATHE FIXTURE: Show blue CLAMP (T-arrows) gripping symmetrically on the outer cylindrical body/OD around the turning axis, REST (down arrow) against the back shoulder face, and LOCATE (filled triangle) on the main bore centerline — ALL ON SECTION A-A ONLY.`
-    : `MACHINING FIXTURE: Show blue REST (down arrow) on the datum face, LOCATE (filled triangle) on the datum bore/axis, and CLAMP (T-arrow) holding down from above — ALL ON SECTION A-A ONLY.`;
+    ? `CNC TURNING LATHE FIXTURE (ON SECTION A-A ONLY): Draw EXACTLY 2 bold blue CLAMP T-shaped arrows (top & bottom gripping the outer cylindrical OD symmetrically), 1–2 blue REST arrows against the back datum shoulder face, and 1 blue LOCATE filled triangle on the bore centerline. NEVER draw 8 plain REST arrows without T-heads!`
+    : `MACHINING FIXTURE (ON SECTION A-A ONLY): Draw EXACTLY 1–2 blue REST arrows on the datum face, 1 blue LOCATE filled triangle on the datum bore/axis, and 1–2 bold blue CLAMP T-shaped arrows holding down from above.`;
 
   const viewsBlock = isIncoming
     ? `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY):
@@ -198,7 +198,8 @@ function buildProcessControlPlanPrompt(params: {
     ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
   }
   • BRIGHT BLUE ACTIVE DIMENSIONS ONLY: Draw ZERO black dimensions anywhere on the drawing. Draw ONLY the exact ${rowCount} active dimensions listed in the Control Details table in crisp BRIGHT BLUE lines/text!
-  • INLINE BALLOONS (1-TO-1): Place each circled blue balloon (①, ②, ...) DIRECTLY BESIDE its bright blue dimension value on the dimension line. Every balloon in the table must appear EXACTLY ONCE on its true feature — NEVER float orphan balloons in empty metal walls or corners.
+  • DIMENSION ORIENTATION RULE (CRITICAL): On a horizontal SECTION A-A, ALL DIAMETERS (Ø) MUST be drawn VERTICALLY spanning top-to-bottom across the bore/OD walls (NEVER horizontally along the length!). ALL LENGTHS / WIDTHS / DEPTHS MUST be drawn HORIZONTALLY spanning left-to-right between faces (NEVER vertically across the bore!).
+  • STRICT 1-TO-1 INLINE BALLOONS: Place each circled blue balloon (①, ②, ...) DIRECTLY BESIDE its bright blue dimension value on the dimension line. Every balloon number MUST appear EXACTLY ONCE across the entire sheet — NEVER put two balloons on one dimension line and NEVER repeat a balloon number on both views!
   • FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} NEVER put fixture symbols on the Side/End view!`;
 
   return `Create an ultra-clean A3 landscape (16:9) SolidWorks/AutoCAD PURE 2D "PROCESS CONTROL PLAN" sheet for ${opCode} (${op.operation.toUpperCase()}) of "${partName}" (Part No. ${partNo}, Rev ${rev}, Material: ${material}, Weight: ${weight}, Machine: ${op.machine}).
@@ -209,7 +210,7 @@ MANDATORY ZERO-ERROR RULES:
 1. PURE 2D ONLY: Black-line 2D orthographic & hatched 2D cross-section views on pure white background. ZERO 3D isometric views, ZERO 3D cutaways, ZERO shaded 3D models.
 2. EXACT TABLE ROWS ONLY (${rowCount} ROWS TOTAL): Render ONLY the exact rows listed below — DO NOT add extra rows, DO NOT add unrequested Ra roughness rows, DO NOT add Spindle Speed/Feed Rate/Tool Life!
 3. EXACT TABLE TEXT: Write plain uncircled digits (1, 2, 3...) in "Sl no" and circled numbers (①, ②, ③...) ONLY in "Ballooning Ref". In Operator Freq write "1st pc & 1/5 pcs", in Quality Inspector Freq write "Setup & 1/Shift", and in Reaction Plan write "RW/REJ" — NEVER write "10% / 100%", "10% / Sample", or "Segregate & Rectify/Scrap"!
-4. EXACT A3 BORDER GRID: Top & bottom border strictly "8 | 7 | 6 | 5 | 4 | 3 | 2 | 1" left-to-right; left & right border strictly "D | C | B | A" top-to-bottom.
+4. EXACT A3 BORDER GRID: Top & bottom border strictly "8 | 7 | 6 | 5 | 4 | 3 | 2 | 1" left-to-right; BOTH left AND right vertical borders strictly 4 distinct letters top-to-bottom: "D", "C", "B", "A" (NEVER repeat B or C!).
 
 A3 SHEET LAYOUT:
 - TOP-RIGHT TABLE ("Control Details - ${opCode}"): Crisp black-bordered table with columns: Sl no | Ballooning Ref | Parameter | Specification | Measurement Method | Operator (Insp / Rec Freq) | Quality Inspector (Insp / Rec Freq) | Reaction Plan.
@@ -324,12 +325,40 @@ Deno.serve(async (req: Request) => {
         }
       }
 
-      const planModel = "google/gemini-2.5-flash";
-      const createRes = await runReplicateWithRetry(
-        token,
-        `https://api.replicate.com/v1/models/${planModel}/predictions`,
-        { prompt: planPrompt, images: [drawingImageDataUrl] }
-      );
+      // Try fast/cheap openai/gpt-4.1-mini on Replicate first, then fall back to google/gemini-3-pro
+      const candidateModels: Array<{ model: string; input: Record<string, unknown> }> = [
+        {
+          model: "openai/gpt-4.1-mini",
+          input: {
+            prompt: planPrompt,
+            system_prompt:
+              "You are a precise CNC manufacturing & PPAP engineer. Reply with ONLY valid JSON, no markdown fences.",
+            temperature: 0.1,
+            max_completion_tokens: 4000,
+            image_input: [drawingImageDataUrl],
+          },
+        },
+        {
+          model: "google/gemini-3-pro",
+          input: {
+            prompt: planPrompt,
+            images: [drawingImageDataUrl],
+          },
+        },
+      ];
+
+      let createRes: Response | null = null;
+      let chosenModel = candidateModels[0].model;
+      for (const cand of candidateModels) {
+        chosenModel = cand.model;
+        createRes = await runReplicateWithRetry(
+          token,
+          `https://api.replicate.com/v1/models/${cand.model}/predictions`,
+          cand.input
+        );
+        if (createRes && createRes.ok) break;
+        if (createRes && ![404, 410].includes(createRes.status)) break;
+      }
 
       if (!createRes || !createRes.ok) {
         const errText = createRes ? await createRes.text() : "No response";
@@ -343,7 +372,7 @@ Deno.serve(async (req: Request) => {
       return jsonResp({
         status: prediction.status,
         predictionId: prediction.id,
-        model: planModel,
+        model: chosenModel,
       });
     }
 
