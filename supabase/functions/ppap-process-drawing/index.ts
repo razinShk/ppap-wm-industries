@@ -58,8 +58,10 @@ STRICT ZERO-HALLUCINATION RULES (MANDATORY):
    - NEVER add Surface Roughness (Ra) as a row unless "Surface Finish" or "Ra" is explicitly written in that operation's PFD Product Chars!
    - NEVER add CNC cutting parameters ("Spindle Speed", "Feed Rate", "Tool Life") in "controlRows".
 2. VERIFY EVERY NUMBER ON THE 2D DRAWING:
-   - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! Always preserve BOTH upper and lower tolerance limits (e.g. "Ø154.5 +0.1/0", never drop "/0"). NEVER invent numbers (like 48 or 153) or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing!
-   - If a dimension on the drawing has no explicit tolerance, write the nominal with the drawing's general tolerance (e.g. ±0.25) or "(Ref)" for raw/forged surfaces.
+   - Every numeric value you put in "specification" MUST actually be printed on the attached 2D drawing! Always preserve BOTH upper and lower tolerance limits (e.g. "Ø154.5 +0.1/0", never drop "/0").
+   - NEVER copy a bore tolerance (like "+0.1/0") onto an unmachined/forged outer diameter (e.g., if OD is "(Ø179)" on the drawing, write "(Ø179) Ref", NOT "Ø179 +0.1/0"!).
+   - Distinguish full face-to-face width (e.g. "95") from internal step depth (e.g. "48") — never label a step depth as full width or draw a depth vertically across a wall.
+   - NEVER invent numbers or ISO fits (like H7, h7, ±0.1) that are NOT printed on the drawing! If a machined dimension has no explicit tolerance, use the drawing's general tolerance (e.g. ±0.25).
 3. NEVER MIX FEATURES BETWEEN OPERATIONS (MAIN BORE vs. CROSS-BORE RULE):
    - Incoming Inspection (OP10): ONLY raw forging/casting envelope checks (raw length/OD, material grade, hardness, forging integrity).
    - ID Rough Turning / Turning (CNC Turning Lathe, e.g. OP20): ALWAYS cuts the LARGE MAIN CYLINDRICAL BORE (e.g. Ø154.5, Ø197, Ø220.5) and its adjacent side face / outer body OD (e.g. 95, Ø179). NEVER assign a smaller perpendicular cross-bore (e.g. Ø65.1, Ø75) or boss offset (58) to CNC ID Turning — those belong to HMC/VMC! Explicitly put ALL other-op features (cross-bore Ø65.1, total length 240, center distance 108, boss offset 58, tapped holes M10x1.5, detail views) into "excludeFeatures"!
@@ -83,7 +85,7 @@ Reply with ONLY valid JSON (no markdown fences) matching this exact schema:
   "operations": [
     {
       "id": "exact id from PFD list above",
-      "viewsToDraw": "ONLY 2 clean 2D views needed for this op (e.g. 'Hatched 2D SECTION A-A + 2D Side View — omit all detail views and duplicate sections')",
+      "viewsToDraw": "For CNC Turning / single-axis ops: '1 SINGLE large hatched SECTION A-A ONLY (no second view)'. Only request a 2nd flat 2D orthographic view for Incoming (OP10) or multi-axis HMC/tapping ops — NEVER any 3D or isometric wireframe!",
       "fixtureSetup": "exact machine-appropriate CLAMP (T-arrow), REST (down arrow), and LOCATE (triangle) contact surfaces ON SECTION A-A ONLY",
       "excludeFeatures": "comma-separated list of ALL dimensions, holes, taps, and detail views belonging to OTHER operations that must be ERASED from this sheet",
       "controlRows": [
@@ -184,30 +186,39 @@ function buildProcessControlPlanPrompt(params: {
     : `PART SILHOUETTE LOCK: Preserve the EXACT 2D part outline and proportions from the attached reference drawing (keep all protruding eyes/bosses/lugs — NEVER morph into a plain symmetric cylinder).`;
 
   const defaultFixture = isTurning
-    ? `CNC TURNING LATHE FIXTURE (ON SECTION A-A ONLY): Draw EXACTLY 2 bold blue CLAMP T-shaped arrows (top & bottom gripping the outer cylindrical OD symmetrically), 1–2 blue REST arrows against the back datum shoulder face, and 1 blue LOCATE filled triangle on the bore centerline. NEVER draw 8 plain REST arrows without T-heads!`
-    : `MACHINING FIXTURE (ON SECTION A-A ONLY): Draw EXACTLY 1–2 blue REST arrows on the datum face, 1 blue LOCATE filled triangle on the datum bore/axis, and 1–2 bold blue CLAMP T-shaped arrows holding down from above.`;
+    ? `CNC TURNING LATHE FIXTURE (ON SECTION A-A ONLY): Draw 2 bold blue CLAMP T-shaped arrows pointing VERTICALLY INWARD onto the top & bottom outer OD surfaces (top T-arrow pointing DOWN, bottom T-arrow pointing UP — never sideways!), 1–2 blue REST arrows pressing against the back datum face, and 1 blue LOCATE filled triangle on the bore centerline.`
+    : `MACHINING FIXTURE (ON SECTION A-A ONLY): Draw 1–2 blue REST arrows on the datum face, 1 blue LOCATE filled triangle on the datum bore/axis, and 1–2 bold blue CLAMP T-shaped arrows pressing inward onto the clamped face.`;
 
   const viewsBlock = isIncoming
-    ? `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY):
-  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Front View + 1 Side/Section View"}) preserving the exact part silhouette from the reference drawing.
+    ? `- LEFT & CENTER 2D DRAWING AREA:
+  • Draw clean black-line 2D orthographic view(s) (${ctx.viewsToDraw || "1 Front View + 1 Side View"}) preserving the exact part silhouette from the reference drawing. NEVER copy any 3D isometric wireframe from the reference PDF!
   • ERASE ALL existing black dimension lines, detail zooms, and tapped-hole callouts from the reference drawing!
-  • Draw ONLY the ${rowCount} active dimensions from the Control Details table in BRIGHT BLUE with inline circled balloons (①, ②, ...) directly beside each blue dimension.`
-    : `- LEFT & CENTER 2D DRAWING AREA (EXACTLY 2 CLEAN VIEWS ONLY — NO DUPLICATE SECTIONS, NO DETAIL CALLOUTS):
-  • Draw ONLY 2 clean black-line 2D views (${ctx.viewsToDraw || "1 Large Hatched SECTION A-A + 1 Matching Side/End View"}) preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}). Label the section view strictly "SECTION A-A" (NEVER write "2D SECTION A-A").
-  • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, detail views (Detail A/B/C/X, tapped hole details), and ALL other-operation dimensions from the reference drawing! ${
+  • Draw ONLY the ${rowCount} active dimensions from the Control Details table in BRIGHT BLUE — each dimension value printed clearly ONCE with its inline circled balloon (①, ②, ...).`
+    : isTurning
+    ? `- LEFT & CENTER 2D DRAWING AREA (1 SINGLE LARGE HATCHED "SECTION A-A" ONLY — NO SECOND VIEW!):
+  • Draw ONLY ONE large, centered, crisp black-line hatched "SECTION A-A" view cutting along the lathe turning axis, preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}). Label it strictly "SECTION A-A" (NEVER write "2D SECTION A-A").
+  • DO NOT DRAW A SECOND VIEW, DO NOT DRAW A "2D Side View", AND NEVER COPY ANY 3D ISOMETRIC WIREFRAME FROM THE REFERENCE PDF! Leave clean engineering whitespace between SECTION A-A and the right-hand table.
+  • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, detail views, and ALL other-operation dimensions! ${
     ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
   }
-  • BRIGHT BLUE ACTIVE DIMENSIONS ONLY: Draw ZERO black dimensions anywhere on the drawing. Draw ONLY the exact ${rowCount} active dimensions listed in the Control Details table in crisp BRIGHT BLUE lines/text!
-  • DIMENSION ORIENTATION RULE (CRITICAL): On a horizontal SECTION A-A, ALL DIAMETERS (Ø) MUST be drawn VERTICALLY spanning top-to-bottom across the bore/OD walls (NEVER horizontally along the length!). ALL LENGTHS / WIDTHS / DEPTHS MUST be drawn HORIZONTALLY spanning left-to-right between faces (NEVER vertically across the bore!).
-  • STRICT 1-TO-1 INLINE BALLOONS: Place each circled blue balloon (①, ②, ...) DIRECTLY BESIDE its bright blue dimension value on the dimension line. Every balloon number MUST appear EXACTLY ONCE across the entire sheet — NEVER put two balloons on one dimension line and NEVER repeat a balloon number on both views!
-  • BRIGHT BLUE FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} Draw all CLAMP (T-arrow), REST (down arrow), and LOCATE (filled triangle) symbols in BRIGHT BLUE (never black), and NEVER put fixture symbols on the Side/End view!`;
+  • BRIGHT BLUE ACTIVE DIMENSIONS ONLY (NO DUPLICATES, NO BLANK BALLOONS): Draw ZERO black dimensions. Draw ONLY the exact ${rowCount} active dimensions from the Control Details table in crisp BRIGHT BLUE — each dimension MUST appear EXACTLY ONCE (never draw Ø154.5 on both left and right!) and MUST show BOTH its numeric value AND its circled balloon (①, ②, ...) together (never draw a balloon on a blank dimension line!).
+  • DIMENSION ORIENTATION RULE: ALL DIAMETERS (Ø) MUST be drawn VERTICALLY spanning top-to-bottom across the bore/OD walls. ALL LENGTHS / WIDTHS / DEPTHS MUST be drawn HORIZONTALLY spanning left-to-right between faces (never vertically across a radial wall!).
+  • BRIGHT BLUE FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} Draw all CLAMP (T-arrow), REST (down arrow), and LOCATE (filled triangle) symbols in BRIGHT BLUE.`
+    : `- LEFT & CENTER 2D DRAWING AREA (CLEAN FLAT 2D CAD ONLY — NEVER ANY 3D ISOMETRIC WIREFRAME):
+  • Draw clean black-line 2D view(s) (${ctx.viewsToDraw || "1 Large Hatched SECTION A-A"}) preserving the exact part silhouette from the reference drawing for ${opCode} (${op.operation}). Label the section view strictly "SECTION A-A" (NEVER write "2D SECTION A-A"). NEVER copy any 3D isometric wireframe from the reference PDF!
+  • CRITICAL CLEANUP RULE: ERASE ALL existing black dimension lines, unrelated detail views, and ALL other-operation dimensions! ${
+    ctx.excludeFeatures ? `SPECIFICALLY ERASE AND OMIT: ${ctx.excludeFeatures}.` : ""
+  }
+  • BRIGHT BLUE ACTIVE DIMENSIONS ONLY (NO DUPLICATES, NO BLANK BALLOONS): Draw ZERO black dimensions. Draw ONLY the exact ${rowCount} active dimensions from the Control Details table in crisp BRIGHT BLUE — each dimension MUST appear EXACTLY ONCE with BOTH its numeric value AND its inline circled balloon (①, ②, ...) together!
+  • DIMENSION ORIENTATION RULE: On a horizontal SECTION A-A, ALL DIAMETERS (Ø) MUST be drawn VERTICALLY across the bore/OD walls; ALL LENGTHS / WIDTHS / DEPTHS MUST be drawn HORIZONTALLY between faces.
+  • BRIGHT BLUE FIXTURE SYMBOLS (ON SECTION A-A ONLY): ${ctx.fixtureSetup || defaultFixture} Draw all CLAMP (T-arrow), REST (down arrow), and LOCATE (filled triangle) symbols in BRIGHT BLUE.`;
 
   return `Create an ultra-clean A3 landscape (16:9) SolidWorks/AutoCAD PURE 2D "PROCESS CONTROL PLAN" sheet for ${opCode} (${op.operation.toUpperCase()}) of "${partName}" (Part No. ${partNo}, Rev ${rev}, Material: ${material}, Weight: ${weight}, Machine: ${op.machine}).
 
 ${geometryLock}
 
 MANDATORY ZERO-ERROR RULES:
-1. PURE 2D ONLY: Black-line 2D orthographic & hatched 2D cross-section views on pure white background. ZERO 3D isometric views, ZERO 3D cutaways, ZERO shaded 3D models.
+1. PURE 2D ONLY (ZERO 3D WIREFRAMES): Black-line 2D orthographic & hatched 2D cross-section views ONLY on pure white background. ZERO 3D isometric views, ZERO 3D wireframes (DO NOT copy any 3D wireframe from the reference PDF!), ZERO 3D cutaways, ZERO shaded 3D models.
 2. EXACT TABLE ROWS ONLY (${rowCount} ROWS TOTAL): Render ONLY the exact rows listed below — DO NOT add extra rows, DO NOT add unrequested Ra roughness rows, DO NOT add Spindle Speed/Feed Rate/Tool Life!
 3. EXACT TABLE TEXT: Write plain uncircled digits (1, 2, 3...) in "Sl no" and circled numbers (①, ②, ③...) ONLY in "Ballooning Ref". In Operator Freq write "1st pc & 1/5 pcs", in Quality Inspector Freq write "Setup & 1/Shift", and in Reaction Plan write "RW/REJ" — NEVER write "10% / 100%", "10% / Sample", or "Segregate & Rectify/Scrap"!
 4. EXACT A3 BORDER GRID: Top & bottom border strictly "8 | 7 | 6 | 5 | 4 | 3 | 2 | 1" left-to-right; BOTH left AND right vertical borders strictly 4 distinct letters top-to-bottom: "D", "C", "B", "A" (NEVER repeat B or C!).
