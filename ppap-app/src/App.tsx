@@ -40,6 +40,7 @@ import {
   FlaskConical,
   Factory,
   ReceiptText,
+  Eye,
 } from 'lucide-react';
 import ExcelJS from 'exceljs';
 import type {
@@ -115,7 +116,9 @@ import { PfmeaControlPlanPanel } from './components/PfmeaControlPlanPanel';
 import { PpapPackagePanel } from './components/PpapPackagePanel';
 import { AutoPipelinePanel, type AutoPipelineSummary } from './components/AutoPipelinePanel';
 import { AutoPfdLabPanel } from './components/AutoPfdLabPanel';
+import { ProcessDrawingPanel } from './components/ProcessDrawingPanel';
 import { FactoryOsPanel } from './components/FactoryOsPanel';
+import { FactoryVisionPanel } from './components/FactoryVisionPanel';
 import { RfqQuotePanel } from './components/RfqQuotePanel';
 import { GuidedDemoTour, type DemoStep } from './components/GuidedDemoTour';
 import {
@@ -252,9 +255,9 @@ export default function App() {
   const [savedId, setSavedId] = useState<string | null>(initialSession?.savedId || null);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
 
-  type AppTabId = 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+  type AppTabId = 'rfq_quote' | 'factory_os' | 'factory_vision' | 'auto_ppap' | 'pfd_lab' | 'process_drawings' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
   const VALID_TABS: ReadonlySet<string> = new Set([
-    'rfq_quote', 'factory_os', 'auto_ppap', 'pfd_lab', 'drawing', 'pfd', 'pfmea_cp', 'package', 'kb', 'compare', 'admin',
+    'rfq_quote', 'factory_os', 'factory_vision', 'auto_ppap', 'pfd_lab', 'process_drawings', 'drawing', 'pfd', 'pfmea_cp', 'package', 'kb', 'compare', 'admin',
   ]);
   const [activeTab, setActiveTab] = useState<AppTabId>(() => {
     try {
@@ -1910,7 +1913,7 @@ export default function App() {
   const sidebarGroups: Array<{
     groupLabel: string;
     items: Array<{
-      id: 'rfq_quote' | 'factory_os' | 'auto_ppap' | 'pfd_lab' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
+      id: 'rfq_quote' | 'factory_os' | 'factory_vision' | 'auto_ppap' | 'pfd_lab' | 'process_drawings' | 'drawing' | 'pfd' | 'pfmea_cp' | 'package' | 'kb' | 'compare' | 'admin';
       stepNum?: string;
       label: string;
       shortLabel: string;
@@ -1936,6 +1939,14 @@ export default function App() {
           shortLabel: 'Factory OS',
           badge: 'OS',
           icon: Factory,
+          accent: 'emerald',
+        },
+        {
+          id: 'factory_vision',
+          label: 'CCTV & YOLO Vision',
+          shortLabel: 'CCTV Vision',
+          badge: 'YOLO',
+          icon: Eye,
           accent: 'emerald',
         },
       ],
@@ -1968,6 +1979,14 @@ export default function App() {
           badge: `${processSteps.length} ops`,
           icon: GitBranch,
           accent: 'blue',
+        },
+        {
+          id: 'process_drawings',
+          label: 'Process Drawings',
+          shortLabel: 'Process Drawings',
+          badge: 'AI A3',
+          icon: Layers,
+          accent: 'emerald',
         },
         {
           id: 'pfmea_cp',
@@ -2667,6 +2686,19 @@ export default function App() {
         </main>
       )}
 
+      {activeTab === 'factory_vision' && (
+        <main className="min-h-0 flex-1 overflow-y-auto bg-[#F7F5F0]">
+          <FactoryVisionPanel
+            companyKey={companyKey}
+            companyName={
+              plantSettings?.supplier_name ||
+              (isWmProfile ? 'WM Industries' : companyKey.replace(/^user:/, ''))
+            }
+            onToast={showToast}
+          />
+        </main>
+      )}
+
       {activeTab === 'auto_ppap' && (
         <main className="min-h-0 flex-1 overflow-hidden">
           <AutoPipelinePanel
@@ -2698,6 +2730,19 @@ export default function App() {
               setActiveTab('pfd');
               showToast(`Loaded ${generatedSteps.length} generated PFD steps into Step 2!`);
             }}
+            onToast={showToast}
+          />
+        </main>
+      )}
+
+      {activeTab === 'process_drawings' && (
+        <main className="min-h-0 flex-1 overflow-y-auto bg-[#F7F5F0]">
+          <ProcessDrawingPanel
+            activeDrawing={drawing}
+            activeHeader={header}
+            activeSteps={processSteps}
+            activeBalloons={balloons}
+            plantSettings={plantSettings}
             onToast={showToast}
           />
         </main>
@@ -2976,7 +3021,7 @@ export default function App() {
               aria-expanded={mobileMoreOpen}
               aria-label="More navigation steps and account"
               className={`relative flex min-h-[50px] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-1 text-[10px] font-semibold transition-colors ${
-                mobileMoreOpen || activeTab === 'rfq_quote' || activeTab === 'factory_os' || activeTab === 'auto_ppap' || activeTab === 'pfd_lab' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
+                mobileMoreOpen || activeTab === 'rfq_quote' || activeTab === 'factory_os' || activeTab === 'factory_vision' || activeTab === 'process_drawings' || activeTab === 'auto_ppap' || activeTab === 'pfd_lab' || activeTab === 'kb' || activeTab === 'compare' || activeTab === 'admin'
                   ? 'bg-white text-blue-600 shadow-xs'
                   : 'text-slate-400 hover:bg-white/10 hover:text-white'
               }`}
@@ -3051,6 +3096,48 @@ export default function App() {
                 </span>
                 <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
                   OS
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('factory_vision');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'factory_vision'
+                    ? 'bg-orange-50 text-orange-800'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Eye className="h-4 w-4" />
+                  CCTV &amp; YOLO Vision (Machines &amp; Workers)
+                </span>
+                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                  YOLO
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('process_drawings');
+                  setMobileMoreOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded-xl px-3 py-3 text-left text-xs font-semibold transition-colors ${
+                  activeTab === 'process_drawings'
+                    ? 'bg-orange-50 text-orange-800'
+                    : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span className="inline-flex items-center gap-2.5">
+                  <Layers className="h-4 w-4" />
+                  Process Drawings (2D A3 Control Plan)
+                </span>
+                <span className="rounded-full bg-orange-100 px-2 py-0.5 text-[10px] font-bold text-orange-800">
+                  AI A3
                 </span>
               </button>
 

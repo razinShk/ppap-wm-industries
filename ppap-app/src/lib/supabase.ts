@@ -1188,3 +1188,208 @@ export async function callAdminOtpFunction(
   }
   return json;
 }
+
+
+export interface ProcessDrawingVisionPlan {
+  header?: {
+    partNo?: string;
+    partName?: string;
+    drawingRev?: string;
+    material?: string;
+    weightKg?: string;
+  };
+  partGeometrySummary?: string;
+  operations?: Array<{
+    id: string;
+    viewsToDraw?: string;
+    fixtureSetup?: string;
+    excludeFeatures?: string;
+    controlRows?: Array<{
+      balloonNo: string;
+      parameter: string;
+      specification: string;
+      measuringMethod: string;
+    }>;
+  }>;
+}
+
+export async function planProcessDrawingsAI(opts: {
+  drawingImageDataUrl: string;
+  operations: Array<{
+    id: string;
+    step: number;
+    opLabel?: string;
+    operation: string;
+    machine: string;
+    productChars?: string;
+    processChars?: string;
+    controlMethod?: string;
+  }>;
+}): Promise<ProcessDrawingVisionPlan | null> {
+  const startedAt = Date.now();
+  try {
+    const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${supabaseAnonKey}`,
+      },
+      body: JSON.stringify({ action: 'plan', ...opts }),
+    });
+    const startJson = await startRes.json();
+    if (!startRes.ok) return null;
+
+    // Fast path: direct gemini-2.5-flash-lite returns plan immediately without polling!
+    if (startJson.status === 'succeeded' && startJson.plan) {
+      logAiCall({
+        featureName: 'process_drawing_plan',
+        aiModel: String(startJson.model || 'gemini-2.5-flash-lite'),
+        endpoint: 'ppap-process-drawing',
+        requestSummary: { opCount: opts.operations.length },
+        status: 'succeeded',
+        durationMs: Date.now() - startedAt,
+      });
+      return startJson.plan as ProcessDrawingVisionPlan;
+    }
+
+    if (!startJson.predictionId) return null;
+
+    for (let i = 0; i < 45; i++) {
+      await new Promise((r) => setTimeout(r, 1500));
+      const pollRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${supabaseAnonKey}`,
+        },
+        body: JSON.stringify({ action: 'poll_plan', predictionId: startJson.predictionId }),
+      });
+      const pollJson = await pollRes.json();
+      if (pollJson.status === 'succeeded' && pollJson.plan) {
+        logAiCall({
+          featureName: 'process_drawing_plan',
+          aiModel: 'google/gemini-2.5-flash',
+          endpoint: 'ppap-process-drawing',
+          requestSummary: { opCount: opts.operations.length },
+          status: 'succeeded',
+          durationMs: Date.now() - startedAt,
+        });
+        return pollJson.plan as ProcessDrawingVisionPlan;
+      }
+      if (pollJson.status === 'failed' || pollJson.status === 'canceled') {
+        return null;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function generateProcessDrawingSheetAI(opts: {
+  drawingImageDataUrl: string;
+  partHeader: {
+    partNo?: string;
+    partName?: string;
+    drawingRev?: string;
+    material?: string;
+    weightKg?: string;
+    customerName?: string;
+    supplierName?: string;
+    preparedBy?: string;
+    approvedBy?: string;
+    docNo?: string;
+    date?: string;
+  };
+  operation: {
+    step: number;
+    opLabel?: string;
+    operation: string;
+    machine: string;
+    productChars: string;
+    processChars: string;
+    controlMethod: string;
+    sheetIndex: number;
+    totalSheets: number;
+  };
+  mappedSpecs?: Array<{
+    balloonNo?: string;
+    parameter?: string;
+    specification?: string;
+    measuringMethod?: string;
+  }>;
+  engineeringContext?: {
+    partGeometrySummary?: string;
+    viewsToDraw?: string;
+    fixtureSetup?: string;
+    excludeFeatures?: string;
+  };
+  extraNotes?: string;
+  resolution?: '2K' | '4K';
+}): Promise<string> {
+  const startedAt = Date.now();
+  try {
+    const startRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${supabaseAnonKey}`,
+      },
+      body: JSON.stringify({ action: 'start', ...opts }),
+    });
+    const startJson = await startRes.json();
+    if (!startRes.ok) {
+      throw new Error(startJson?.error || `Process drawing service error (${startRes.status})`);
+    }
+    const predictionId = startJson.predictionId;
+    if (!predictionId) {
+      if (startJson.imageUrl) return String(startJson.imageUrl);
+      throw new Error('No prediction ID returned from process drawing generator.');
+    }
+
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const pollRes = await fetch(`${supabaseUrl}/functions/v1/ppap-process-drawing`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${supabaseAnonKey}`,
+        },
+        body: JSON.stringify({ action: 'poll', predictionId }),
+      });
+      const pollJson = await pollRes.json();
+      if (!pollRes.ok) {
+        throw new Error(pollJson?.error || `Process drawing failed (${pollRes.status})`);
+      }
+      if (pollJson.status === 'succeeded' && pollJson.imageUrl) {
+        logAiCall({
+          featureName: 'process_drawing_sheet',
+          aiModel: 'google/nano-banana-pro',
+          endpoint: 'ppap-process-drawing',
+          partNo: opts.partHeader.partNo,
+          partName: opts.partHeader.partName,
+          requestSummary: { step: opts.operation.step, operation: opts.operation.operation },
+          status: 'succeeded',
+          durationMs: Date.now() - startedAt,
+        });
+        return String(pollJson.imageUrl);
+      }
+      if (pollJson.status === 'failed' || pollJson.status === 'canceled') {
+        throw new Error(pollJson.error || 'Process drawing image generation failed.');
+      }
+    }
+    throw new Error('Process drawing generation timed out after 160 seconds.');
+  } catch (err: any) {
+    logAiCall({
+      featureName: 'process_drawing_sheet',
+      aiModel: 'google/nano-banana-pro',
+      endpoint: 'ppap-process-drawing',
+      partNo: opts.partHeader.partNo,
+      partName: opts.partHeader.partName,
+      status: 'failed',
+      errorMessage: err?.message || String(err),
+      durationMs: Date.now() - startedAt,
+    });
+    throw err;
+  }
+}

@@ -2,6 +2,8 @@
 *.xlsx
 *.xlsm
 *.pdf
+!ppap-app/public/samples/*.pdf
+!ppap-app/public/samples/*.xlsx
 DesignDrawing/
 extracted_ppap/
 outputs/
@@ -15,6 +17,7 @@ outputs/
 # Dependencies & build outputs
 node_modules/
 dist/
+ppap-app/public/ort/
 *.tsbuildinfo
 .venv/
 __pycache__/

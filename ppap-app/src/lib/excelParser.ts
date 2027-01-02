@@ -54,16 +54,69 @@ function inferMachineFromOp(opName: string): string {
   return 'CNC / Machining Station';
 }
 
+export interface ParsedPfdHeader {
+  partNo?: string;
+  partName?: string;
+  drawingRev?: string;
+  docNo?: string;
+  preparedBy?: string;
+  approvedBy?: string;
+}
+
 /**
- * Deterministically parses a WM Industries Process Flow Excel sheet (.xlsx)
- * directly in the browser (0 AI calls, instant).
+ * Parses a WM Industries Process Flow Excel sheet (.xlsx) and also extracts
+ * title-block header metadata (Part No, Part Name, Rev, Doc No, Prepared/Approved By).
  */
-export async function parseProcessFlowFromXlsx(buffer: ArrayBuffer): Promise<ProcessFlowStep[]> {
+export async function parseProcessFlowWithHeaderFromXlsx(
+  buffer: ArrayBuffer
+): Promise<{ steps: ProcessFlowStep[]; header: ParsedPfdHeader }> {
   const wb = new ExcelJS.Workbook();
   await wb.xlsx.load(buffer);
   const ws =
     wb.worksheets.find((s) => s.name.toLowerCase().includes('process')) || wb.worksheets[0];
-  if (!ws) return [];
+  if (!ws) return { steps: [], header: {} };
+
+  const header: ParsedPfdHeader = {};
+  for (let r = 1; r <= Math.min(8, ws.rowCount); r++) {
+    for (let c = 1; c <= Math.min(14, ws.columnCount || 14); c++) {
+      const txt = cellText(ws.getCell(r, c).value);
+      if (!txt) continue;
+
+      // Scan right across merged label cells (e.g. A3:B3 merged label, C3:H3 merged value)
+      const grab = (labelRegex: RegExp) => {
+        const inline = txt.replace(labelRegex, '').replace(/^[:\s-]+/, '').trim();
+        if (inline && inline.toLowerCase() !== txt.toLowerCase()) return inline;
+        const normLabel = txt.toLowerCase().trim();
+        for (let offset = 1; offset <= 4; offset++) {
+          const cand = cellText(ws.getCell(r, c + offset).value);
+          if (!cand) continue;
+          if (cand.toLowerCase().trim() === normLabel) continue; // still inside merged label
+          if (/^(part|date|doc|customer|prepared|approved)/i.test(cand) && cand.endsWith(':')) continue;
+          return cand;
+        }
+        return '';
+      };
+
+      if (/^part\s*num(ber)?\.?\s*:?$|^part\s*no\.?\s*:?/i.test(txt) && !header.partNo) {
+        header.partNo = grab(/^part\s*(number|no\.?)\s*:?/i);
+      } else if (/^part\s*(name|description)\s*:?/i.test(txt) && !header.partName) {
+        const rawName = grab(/^part\s*(name|description)\s*:?/i);
+        // Fix common unclosed parenthesis typo like "Base Eye 155X240X65 (MC"
+        header.partName =
+          rawName.includes('(') && !rawName.includes(')') ? `${rawName})` : rawName;
+      } else if (/^(part\s*)?(drg\.?\s*)?rev(ision)?(\s*num(ber)?|\.?(\s*no\.?)?)?\s*:?/i.test(txt) && !header.drawingRev) {
+        header.drawingRev = grab(/^(part\s*)?(drg\.?\s*)?rev(ision)?(\s*num(ber)?|\.?(\s*no\.?)?)?\s*:?/i);
+      } else if (/^(doc\.?\s*no\.?|pfd\s*no\.?|format\s*no\.?)\s*:?/i.test(txt) && !header.docNo) {
+        header.docNo = grab(/^(doc\.?\s*no\.?|pfd\s*no\.?|format\s*no\.?)\s*:?/i);
+      } else if (/^wmi\/pfd\//i.test(txt) && !header.docNo) {
+        header.docNo = txt.trim();
+      } else if (/^prepared\s*by\s*:?/i.test(txt) && !header.preparedBy) {
+        header.preparedBy = grab(/^prepared\s*by\s*:?/i);
+      } else if (/^approved\s*by\s*:?/i.test(txt) && !header.approvedBy) {
+        header.approvedBy = grab(/^approved\s*by\s*:?/i).replace(/^Mr(?=[A-Z])/, 'Mr. ');
+      }
+    }
+  }
 
   const steps: ProcessFlowStep[] = [];
   ws.eachRow((row) => {
@@ -95,6 +148,15 @@ export async function parseProcessFlowFromXlsx(buffer: ArrayBuffer): Promise<Pro
     });
   });
 
+  return { steps, header };
+}
+
+/**
+ * Deterministically parses a WM Industries Process Flow Excel sheet (.xlsx)
+ * directly in the browser (0 AI calls, instant).
+ */
+export async function parseProcessFlowFromXlsx(buffer: ArrayBuffer): Promise<ProcessFlowStep[]> {
+  const { steps } = await parseProcessFlowWithHeaderFromXlsx(buffer);
   return steps;
 }
 
